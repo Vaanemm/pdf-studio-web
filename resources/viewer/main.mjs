@@ -12,6 +12,7 @@ import { config, h, hostCommand, isTextInput, pdfApp, pdfViewer, pref, reportErr
 import { commitTextBox, pasteClipboardPicture, pasteImageBlob, pickClipboardPicture, pickPicture } from "./insert.mjs";
 import { TEXT_LAYER_FONTS, attachAllLayers, attachLayers, clearLayers, installFonts, redrawAll } from "./layers.mjs";
 import { setupPencilUi } from "./pencil.mjs";
+import { setupPinchZoom } from "./pinch.mjs";
 import { setupPointer } from "./pointer.mjs";
 import { clearThumbnailSelection, deleteSelectedThumbnails, hasThumbnailSelection, selectAllThumbnails, setupThumbnails } from "./thumbnails.mjs";
 import { setupToolbar } from "./toolbar.mjs";
@@ -108,6 +109,7 @@ function start() {
   setupCopilot();
   setupTooltips();
   setupPointer();
+  setupPinchZoom();
   setupThumbnails();
   setupPencilUi();
   window.addEventListener("keydown", routeKey, true);

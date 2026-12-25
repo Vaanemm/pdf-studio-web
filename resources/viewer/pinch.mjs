@@ -1,0 +1,324 @@
+/**
+ * Smooth 120Hz GPU-composited two-finger pinch-to-zoom for iPad / touchscreens.
+ * Intercepts two-finger pinches before pdf.js's per-frame reflow TouchManager runs,
+ * animates `#viewer` using `translate3d(...) scale(...)`, and commits the final scale
+ * once on finger lift with pixel-locked focal anchoring (0px jump).
+ * macOS trackpad zoom is left completely untouched.
+ */
+import { hideSelectionBar } from "./commands.mjs";
+import { pdfViewer } from "./core.mjs";
+
+const IGNORED_SELECTOR =
+  ".pdf-pencil-bar, .pdf-pencil-width-pop, .pdf-pencil-image-pop, .ps-web-modal, #viewsManager, .pdf-menu-root, .pdf-dialog-backdrop";
+
+const MIN_SCALE = 0.25;
+const MAX_SCALE = 8;
+
+export function clampScale(scale, min = MIN_SCALE, max = MAX_SCALE) {
+  return Math.min(max, Math.max(min, scale));
+}
+
+export function computePinchTransform({
+  startScale,
+  startMidX,
+  startMidY,
+  startScrollLeft,
+  startScrollTop,
+  viewerOffsetLeft,
+  viewerOffsetTop,
+  startDist,
+  currDist,
+  currMidX,
+  currMidY,
+  minScale = MIN_SCALE,
+  maxScale = MAX_SCALE,
+}) {
+  const safeStartDist = Math.max(10, startDist);
+  const safeCurrDist = Math.max(1, currDist);
+  const targetScale = clampScale(startScale * (safeCurrDist / safeStartDist), minScale, maxScale);
+  const ratio = targetScale / startScale;
+  const vx = startScrollLeft + startMidX - viewerOffsetLeft;
+  const vy = startScrollTop + startMidY - viewerOffsetTop;
+  const tx = currMidX - startMidX + vx * (1 - ratio);
+  const ty = currMidY - startMidY + vy * (1 - ratio);
+  return { targetScale, ratio, tx, ty };
+}
+
+export function computeAnchorFraction(pageRect, clientX, clientY) {
+  return {
+    fx: pageRect.width > 0 ? (clientX - pageRect.left) / pageRect.width : 0,
+    fy: pageRect.height > 0 ? (clientY - pageRect.top) / pageRect.height : 0,
+  };
+}
+
+export function computeCommitScrollDelta(pageRectAfter, anchor, clientX, clientY) {
+  return {
+    dx: pageRectAfter.left + anchor.fx * pageRectAfter.width - clientX,
+    dy: pageRectAfter.top + anchor.fy * pageRectAfter.height - clientY,
+  };
+}
+
+function hasStylusTouch(event) {
+  for (const list of [event.touches, event.changedTouches]) {
+    if (!list) continue;
+    for (const t of list) {
+      if (t.touchType === "stylus") {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function directTouchesOf(touches) {
+  const out = [];
+  if (!touches) return out;
+  for (const t of touches) {
+    if (t.touchType !== "stylus") {
+      out.push(t);
+    }
+  }
+  return out;
+}
+
+function touchesInsideViewer(touches, container) {
+  if (touches.length !== 2) return false;
+  for (const t of touches) {
+    const target = t.target;
+    if (!(target instanceof Element)) return false;
+    if (!container.contains(target) || target.closest(IGNORED_SELECTOR)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function findAnchorPage(viewerEl, clientX, clientY) {
+  const pages = viewerEl.querySelectorAll(".page");
+  let closest = null;
+  let closestDist = Infinity;
+  for (const page of pages) {
+    const rect = page.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    if (clientY >= rect.top && clientY <= rect.bottom && clientX >= rect.left && clientX <= rect.right) {
+      return page;
+    }
+    const dy = Math.max(rect.top - clientY, 0, clientY - rect.bottom);
+    if (dy < closestDist) {
+      closestDist = dy;
+      closest = page;
+    }
+  }
+  return closest;
+}
+
+export function setupPinchZoom() {
+  const isTouchCapable = "ontouchstart" in window || navigator.maxTouchPoints > 1;
+  if (!isTouchCapable) {
+    return;
+  }
+
+  let container = null;
+  let viewerEl = null;
+  let session = null;
+  let pinchEnding = false;
+  let rafId = 0;
+
+  const ensureElements = () => {
+    container ||= document.getElementById("viewerContainer");
+    viewerEl ||= document.getElementById("viewer");
+    return Boolean(container && viewerEl);
+  };
+
+  const applyTransform = (tx, ty, ratio) => {
+    viewerEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${ratio})`;
+  };
+
+  const clearTransform = () => {
+    viewerEl.style.transform = "";
+    viewerEl.style.transformOrigin = "";
+    viewerEl.style.willChange = "";
+  };
+
+  const startSession = (t0, t1) => {
+    const viewer = pdfViewer();
+    if (!viewer?.pdfDocument || !ensureElements()) {
+      return;
+    }
+    const containerRect = container.getBoundingClientRect();
+    const midClientX = (t0.clientX + t1.clientX) / 2;
+    const midClientY = (t0.clientY + t1.clientY) / 2;
+    const startDist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+    const startScale = viewer.currentScale || 1;
+    hideSelectionBar();
+
+    session = {
+      startScale,
+      startScrollLeft: container.scrollLeft,
+      startScrollTop: container.scrollTop,
+      startMidX: midClientX - containerRect.left,
+      startMidY: midClientY - containerRect.top,
+      startClientMidX: midClientX,
+      startClientMidY: midClientY,
+      containerLeft: containerRect.left,
+      containerTop: containerRect.top,
+      viewerOffsetLeft: viewerEl.offsetLeft,
+      viewerOffsetTop: viewerEl.offsetTop,
+      startDist,
+      lastClientMidX: midClientX,
+      lastClientMidY: midClientY,
+      targetScale: startScale,
+      ratio: 1,
+      tx: 0,
+      ty: 0,
+    };
+    pinchEnding = false;
+    viewerEl.style.transformOrigin = "0 0";
+    viewerEl.style.willChange = "transform";
+    applyTransform(0, 0, 1);
+  };
+
+  const commitSession = () => {
+    if (!session) return;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    const s = session;
+    session = null;
+    // Flush final visual transform before measuring the anchor page rect.
+    applyTransform(s.tx, s.ty, s.ratio);
+
+    const anchorPage = findAnchorPage(viewerEl, s.lastClientMidX, s.lastClientMidY);
+    const anchor = anchorPage ? computeAnchorFraction(anchorPage.getBoundingClientRect(), s.lastClientMidX, s.lastClientMidY) : null;
+
+    clearTransform();
+
+    if (Math.abs(s.targetScale - s.startScale) < 0.005) {
+      container.scrollLeft = s.startScrollLeft - s.tx;
+      container.scrollTop = s.startScrollTop - s.ty;
+      return;
+    }
+
+    const viewer = pdfViewer();
+    if (!viewer?.pdfDocument) {
+      return;
+    }
+    viewer.currentScale = s.targetScale;
+
+    if (anchorPage && anchor && anchorPage.isConnected) {
+      const rectAfter = anchorPage.getBoundingClientRect();
+      const delta = computeCommitScrollDelta(rectAfter, anchor, s.lastClientMidX, s.lastClientMidY);
+      container.scrollLeft += delta.dx;
+      container.scrollTop += delta.dy;
+    }
+  };
+
+  const onTouchStart = (event) => {
+    if (!ensureElements() || hasStylusTouch(event)) {
+      return;
+    }
+    const touches = directTouchesOf(event.touches);
+    if (touches.length === 2 && touchesInsideViewer(touches, container)) {
+      event.preventDefault();
+      event.stopPropagation();
+      startSession(touches[0], touches[1]);
+    } else if (session && touches.length > 2) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
+
+  const onTouchMove = (event) => {
+    if (!ensureElements() || hasStylusTouch(event)) {
+      return;
+    }
+    const touches = directTouchesOf(event.touches);
+    if (session) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (touches.length !== 2) {
+        return;
+      }
+      const [t0, t1] = touches;
+      const clientMidX = (t0.clientX + t1.clientX) / 2;
+      const clientMidY = (t0.clientY + t1.clientY) / 2;
+      const currDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const result = computePinchTransform({
+        startScale: session.startScale,
+        startMidX: session.startMidX,
+        startMidY: session.startMidY,
+        startScrollLeft: session.startScrollLeft,
+        startScrollTop: session.startScrollTop,
+        viewerOffsetLeft: session.viewerOffsetLeft,
+        viewerOffsetTop: session.viewerOffsetTop,
+        startDist: session.startDist,
+        currDist,
+        currMidX: clientMidX - session.containerLeft,
+        currMidY: clientMidY - session.containerTop,
+      });
+      session.lastClientMidX = clientMidX;
+      session.lastClientMidY = clientMidY;
+      session.targetScale = result.targetScale;
+      session.ratio = result.ratio;
+      session.tx = result.tx;
+      session.ty = result.ty;
+
+      if (!rafId) {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          if (session) {
+            applyTransform(session.tx, session.ty, session.ratio);
+          }
+        });
+      }
+      return;
+    }
+    if (pinchEnding) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
+
+  const onTouchEnd = (event) => {
+    if (!ensureElements()) {
+      return;
+    }
+    const touches = directTouchesOf(event.touches);
+    if (session && touches.length < 2) {
+      event.preventDefault();
+      event.stopPropagation();
+      commitSession();
+      pinchEnding = touches.length > 0;
+      return;
+    }
+    if (pinchEnding) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (touches.length === 0) {
+        pinchEnding = false;
+      }
+    }
+  };
+
+  const blockSafariGesture = (event) => {
+    if (hasStylusTouch(event)) return;
+    if (event.target instanceof Element && event.target.closest(IGNORED_SELECTOR)) {
+      return;
+    }
+    event.preventDefault();
+  };
+
+  window.addEventListener("touchstart", onTouchStart, { passive: false, capture: true });
+  window.addEventListener("touchmove", onTouchMove, { passive: false, capture: true });
+  window.addEventListener("touchend", onTouchEnd, { passive: false, capture: true });
+  window.addEventListener("touchcancel", onTouchEnd, { passive: false, capture: true });
+
+  const attachGestureBlocker = () => {
+    if (!ensureElements()) return;
+    for (const type of ["gesturestart", "gesturechange", "gestureend"]) {
+      container.addEventListener(type, blockSafariGesture, { passive: false });
+    }
+  };
+  attachGestureBlocker();
+}

@@ -443,3 +443,8 @@
 .ps-hub-row.uncached {
   opacity: 0.52;
 }
+
+/* Native 1-finger momentum scrolling on iPad; 2-finger pinch is handled in GPU pinch.mjs */
+#viewerContainer {
+  touch-action: pan-x pan-y;
+}
