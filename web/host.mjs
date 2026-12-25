@@ -307,6 +307,7 @@ class BrowserPdfDoc {
 // --- Runtime host state ------------------------------------------------------------------
 
 const openDocs = new Map();
+const driveMetaCache = new Map();
 const shellListeners = new Set();
 const stickyShellActions = new Map();
 const pendingSnapshots = new Map();
@@ -397,10 +398,11 @@ async function fetchOrLoadDoc(filePath, meta = {}) {
   if (existing) {
     return existing;
   }
+  const mergedMeta = { ...(driveMetaCache.get(filePath) || {}), ...meta };
   const { parsePdf } = await getPdfEngine();
   const cached = await getCachedFile(filePath);
   if (filePath.startsWith("gdrive:")) {
-    const driveId = meta.driveId || filePath.slice("gdrive:".length);
+    const driveId = mergedMeta.driveId || filePath.slice("gdrive:".length);
     const ws = getWorkspace(state.activeWorkspace);
     // Prefer dirty offline edits so we never clobber unsynced work.
     if (cached?.dirty) {
@@ -414,8 +416,8 @@ async function fetchOrLoadDoc(filePath, meta = {}) {
       try {
         toast("Downloading from Google Drive…");
         const bytes = await gdrive.downloadFile(driveId);
-        const name = meta.name || cached?.name || "document.pdf";
-        const folderId = meta.folderId || cached?.folderId || ws?.folderId || null;
+        const name = mergedMeta.name || cached?.name || "document.pdf";
+        const folderId = mergedMeta.folderId || cached?.folderId || ws?.folderId || null;
         await putCachedFile({ id: filePath, name, source: "gdrive", driveId, folderId, bytes, dirty: false });
         const doc = new BrowserPdfDoc(filePath, { name, source: "gdrive", driveId, folderId }, bytes, await parsePdf(bytes));
         openDocs.set(filePath, doc);
@@ -446,9 +448,10 @@ async function fetchOrLoadDoc(filePath, meta = {}) {
 }
 
 async function loadFileIntoViewer(filePath, meta = {}) {
+  const mergedMeta = { ...(driveMetaCache.get(filePath) || {}), ...meta };
   let doc;
   try {
-    doc = await fetchOrLoadDoc(filePath, meta);
+    doc = await fetchOrLoadDoc(filePath, mergedMeta);
   } catch (err) {
     toast(err?.message || String(err), "error");
     return false;
@@ -457,7 +460,7 @@ async function loadFileIntoViewer(filePath, meta = {}) {
   if (!state.workspaces[wsPath]) {
     touchWorkspace(wsPath, { name: doc.source === "local" ? "Local PDFs" : "Google Drive", source: doc.source, folderId: doc.folderId });
   }
-  const entry = ensureOpenFile(wsPath, filePath, { name: doc.name, relPath: meta.relPath || doc.name, source: doc.source, driveId: doc.driveId });
+  const entry = ensureOpenFile(wsPath, filePath, { name: doc.name, relPath: mergedMeta.relPath || doc.name, source: doc.source, driveId: doc.driveId });
   activeFile = filePath;
   document.title = doc.name;
 
@@ -1029,10 +1032,27 @@ globalThis.pdfStudio = {
         const ws = getWorkspace(state.activeWorkspace);
         if (!ws) return [];
         if (ws.source === "gdrive" && ws.folderId && navigator.onLine && gdrive.getClientId()) {
-          try {
-            return await gdrive.listPdfsRecursive(ws.folderId);
-          } catch {
-            // Fall through to offline cache list
+          if (!gdrive.isSignedIn()) {
+            toast("Sign in to Google Drive to refresh PDFs (showing cached offline files)");
+          } else {
+            try {
+              const pdfs = await gdrive.listPdfsRecursive(ws.folderId);
+              for (const pdf of pdfs) {
+                driveMetaCache.set(pdf.path, {
+                  name: pdf.name,
+                  relPath: pdf.relPath,
+                  driveId: pdf.id,
+                  folderId: ws.folderId,
+                });
+              }
+              return pdfs;
+            } catch (err) {
+              if (err?.message === "AUTH_REQUIRED") {
+                toast("Sign in to Google Drive to refresh PDFs (showing cached offline files)");
+              } else {
+                toast(err?.message || "Could not load PDFs from Google Drive", "error");
+              }
+            }
           }
         }
         const cached = await listCachedFilesInFolder(ws.folderId || "local");

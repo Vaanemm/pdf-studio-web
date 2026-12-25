@@ -3,18 +3,23 @@
  * Zero backend required — works straight from a static GitHub Pages / Cloudflare Pages / Vercel app.
  */
 
+const DEFAULT_CLIENT_ID = "625471159422-t3c2miq9n6odf7ma88djkbbjnga1iu34.apps.googleusercontent.com";
 const CLIENT_ID_KEY = "ps_gdrive_client_id";
 const TOKEN_KEY = "ps_gdrive_token";
 const SCOPE = "https://www.googleapis.com/auth/drive";
 const GIS_SRC = "https://accounts.google.com/gsi/client";
+const SKIP_FOLDERS = /^(node_modules|\.git|\.venv|venv|__pycache__|dist|build)$/i;
+const REQUEST_TIMEOUT_MS = 12_000;
+const MAX_CRAWL_FOLDERS = 60;
+const CRAWL_CONCURRENCY = 6;
 
 let gisLoading = null;
 
 export function getClientId() {
   try {
-    return localStorage.getItem(CLIENT_ID_KEY)?.trim() || "";
+    return localStorage.getItem(CLIENT_ID_KEY)?.trim() || DEFAULT_CLIENT_ID;
   } catch {
-    return "";
+    return DEFAULT_CLIENT_ID;
   }
 }
 
@@ -33,7 +38,7 @@ export function setClientId(id) {
 
 function readToken() {
   try {
-    const raw = sessionStorage.getItem(TOKEN_KEY);
+    const raw = localStorage.getItem(TOKEN_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed?.token || Date.now() >= (parsed.expiresAt ?? 0) - 60_000) {
@@ -47,7 +52,7 @@ function readToken() {
 
 function storeToken(token, expiresInSeconds = 3500) {
   try {
-    sessionStorage.setItem(
+    localStorage.setItem(
       TOKEN_KEY,
       JSON.stringify({ token, expiresAt: Date.now() + expiresInSeconds * 1000 }),
     );
@@ -62,7 +67,7 @@ export function isSignedIn() {
 
 export function signOut() {
   try {
-    sessionStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(TOKEN_KEY);
   } catch {
     // ignore
   }
@@ -104,19 +109,32 @@ export async function signIn({ interactive = true } = {}) {
   }
   await loadGis();
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error("Google sign-in timed out. Please try again."));
+      }
+    }, 60_000);
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(value);
+    };
     const client = globalThis.google.accounts.oauth2.initTokenClient({
       client_id: clientId,
       scope: SCOPE,
       callback: (resp) => {
         if (resp?.error) {
-          reject(new Error(resp.error_description || resp.error));
+          finish(reject, new Error(resp.error_description || resp.error));
           return;
         }
         storeToken(resp.access_token, Number(resp.expires_in) || 3500);
-        resolve(resp.access_token);
+        finish(resolve, resp.access_token);
       },
       error_callback: (err) => {
-        reject(new Error(err?.message || "Google sign-in cancelled."));
+        finish(reject, new Error(err?.message || "Google sign-in cancelled."));
       },
     });
     client.requestAccessToken({ prompt: interactive ? "" : "none" });
@@ -124,22 +142,44 @@ export async function signIn({ interactive = true } = {}) {
 }
 
 export async function ensureToken({ interactive = false } = {}) {
-  return readToken() || signIn({ interactive });
+  const cached = readToken();
+  if (cached) {
+    return cached;
+  }
+  if (!interactive) {
+    throw new Error("AUTH_REQUIRED");
+  }
+  return signIn({ interactive: true });
+}
+
+async function fetchWithTimeout(url, options = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      throw new Error("Google Drive request timed out.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function driveFetch(url, options = {}, { interactive = false } = {}) {
   const token = await ensureToken({ interactive });
   const headers = new Headers(options.headers || {});
   headers.set("Authorization", `Bearer ${token}`);
-  const resp = await fetch(url, { ...options, headers });
+  const resp = await fetchWithTimeout(url, { ...options, headers });
   if (resp.status === 401) {
     signOut();
     if (!interactive) {
-      throw new Error("Google Drive session expired. Tap Save or Workspaces to sign in again.");
+      throw new Error("AUTH_REQUIRED");
     }
     const fresh = await signIn({ interactive: true });
     headers.set("Authorization", `Bearer ${fresh}`);
-    const retry = await fetch(url, { ...options, headers });
+    const retry = await fetchWithTimeout(url, { ...options, headers });
     if (!retry.ok) {
       throw new Error(`Google Drive error (${retry.status})`);
     }
@@ -162,21 +202,34 @@ export async function listFolders(parentId = "root", { interactive = true } = {}
 
 export async function listPdfsRecursive(rootFolderId, maxResults = 500) {
   const results = [];
+  const seenFiles = new Set();
+  const visitedFolders = new Set([rootFolderId]);
   const queue = [{ id: rootFolderId, prefix: "" }];
-  while (queue.length && results.length < maxResults) {
-    const { id, prefix } = queue.shift();
-    const q = `trashed = false and '${id}' in parents and (mimeType = 'application/pdf' or mimeType = 'application/vnd.google-apps.folder')`;
-    const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,mimeType,modifiedTime)&orderBy=name&pageSize=200&includeItemsFromAllDrives=true&supportsAllDrives=true`;
+  let crawledFolders = 0;
+
+  async function processFolder({ id, prefix }) {
+    if (results.length >= maxResults) return;
+    const q = `trashed = false and '${id}' in parents and (mimeType = 'application/pdf' or mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/vnd.google-apps.shortcut')`;
+    const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,mimeType,modifiedTime,shortcutDetails(targetId,targetMimeType))&orderBy=name&pageSize=200&includeItemsFromAllDrives=true&supportsAllDrives=true`;
     const resp = await driveFetch(url, {}, { interactive: false });
     const json = await resp.json();
     for (const file of json.files ?? []) {
       const relPath = prefix ? `${prefix}/${file.name}` : file.name;
-      if (file.mimeType === "application/vnd.google-apps.folder") {
-        queue.push({ id: file.id, prefix: relPath });
-      } else {
+      const isShortcut = file.mimeType === "application/vnd.google-apps.shortcut";
+      const effectiveMime = isShortcut ? file.shortcutDetails?.targetMimeType : file.mimeType;
+      const effectiveId = isShortcut ? file.shortcutDetails?.targetId : file.id;
+      if (!effectiveId) continue;
+
+      if (effectiveMime === "application/vnd.google-apps.folder") {
+        if (!SKIP_FOLDERS.test(file.name) && !visitedFolders.has(effectiveId) && visitedFolders.size < MAX_CRAWL_FOLDERS) {
+          visitedFolders.add(effectiveId);
+          queue.push({ id: effectiveId, prefix: relPath });
+        }
+      } else if (effectiveMime === "application/pdf" && !seenFiles.has(effectiveId)) {
+        seenFiles.add(effectiveId);
         results.push({
-          id: file.id,
-          path: `gdrive:${file.id}`,
+          id: effectiveId,
+          path: `gdrive:${effectiveId}`,
           name: file.name,
           relPath,
           modifiedTime: file.modifiedTime,
@@ -187,6 +240,13 @@ export async function listPdfsRecursive(rootFolderId, maxResults = 500) {
       }
     }
   }
+
+  while (queue.length && results.length < maxResults && crawledFolders < MAX_CRAWL_FOLDERS) {
+    const batch = queue.splice(0, Math.min(CRAWL_CONCURRENCY, MAX_CRAWL_FOLDERS - crawledFolders));
+    crawledFolders += batch.length;
+    await Promise.all(batch.map(processFolder));
+  }
+
   results.sort((a, b) => a.relPath.localeCompare(b.relPath));
   return results;
 }

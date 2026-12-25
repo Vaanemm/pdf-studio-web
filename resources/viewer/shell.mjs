@@ -317,11 +317,20 @@ function showPalette({ placeholder, loadItems, footerHints }) {
   loadingEl.textContent = "Loading…";
   list.appendChild(loadingEl);
 
-  Promise.resolve(loadItems()).then((items) => {
-    if (activePalette?.backdrop !== backdrop) return;
-    allItems = items;
-    render();
-  });
+  Promise.resolve(loadItems())
+    .then((items) => {
+      if (activePalette?.backdrop !== backdrop) return;
+      allItems = items;
+      render();
+    })
+    .catch((err) => {
+      if (activePalette?.backdrop !== backdrop) return;
+      list.innerHTML = "";
+      const errEl = document.createElement("div");
+      errEl.className = "ps-empty-list";
+      errEl.textContent = err?.message || "Failed to load items";
+      list.appendChild(errEl);
+    });
 }
 
 async function openWorkspacePicker() {
