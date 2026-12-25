@@ -297,30 +297,58 @@ function mountBar() {
   });
   saveBtn.append(saveDot);
 
-  let holdTimer = 0;
-  let held = false;
-  const filesBtn = iconNode("button", ICON.folder, {
-    type: "button",
-    className: "pdf-pencil-btn",
-    title: "Files (hold for Workspaces)",
-    "aria-label": "Open files or hold for workspaces",
-    onpointerdown: () => {
-      held = false;
-      clearTimeout(holdTimer);
-      holdTimer = setTimeout(() => {
-        held = true;
-        window.dispatchEvent(new CustomEvent("ps:open-workspace-picker"));
-      }, 450);
-    },
-    onpointerup: () => clearTimeout(holdTimer),
-    onpointercancel: () => clearTimeout(holdTimer),
-    onclick: () => {
-      if (!held) {
-        window.dispatchEvent(new CustomEvent("ps:open-file-picker"));
+  let filesBtn;
+  let wsNameEl = null;
+  if (globalThis.__PDF_STUDIO_WEB__) {
+    wsNameEl = h("span", { className: "pdf-pencil-ws-name" }, "Workspaces");
+    filesBtn = iconNode("button", ICON.folder, {
+      type: "button",
+      className: "pdf-pencil-btn pdf-pencil-ws-btn",
+      title: "Workspaces & Files",
+      "aria-label": "Workspaces and files",
+      onmousedown: (event) => event.preventDefault(),
+      onclick: () => {
+        closeWidthPopover();
+        window.dispatchEvent(new CustomEvent("ps:open-ipad-hub"));
+      },
+    });
+    filesBtn.append(wsNameEl);
+    window.pdfStudio?.invoke("shell:get-state").then((st) => {
+      if (wsNameEl) {
+        wsNameEl.textContent = st?.activeWorkspace?.name || "Workspaces";
       }
-      held = false;
-    },
-  });
+    }).catch(() => undefined);
+    window.addEventListener("ps:workspace-changed", (event) => {
+      if (wsNameEl) {
+        wsNameEl.textContent = event.detail?.workspace?.name || "Workspaces";
+      }
+    });
+  } else {
+    let holdTimer = 0;
+    let held = false;
+    filesBtn = iconNode("button", ICON.folder, {
+      type: "button",
+      className: "pdf-pencil-btn",
+      title: "Files (hold for Workspaces)",
+      "aria-label": "Open files or hold for workspaces",
+      onpointerdown: () => {
+        held = false;
+        clearTimeout(holdTimer);
+        holdTimer = setTimeout(() => {
+          held = true;
+          window.dispatchEvent(new CustomEvent("ps:open-workspace-picker"));
+        }, 450);
+      },
+      onpointerup: () => clearTimeout(holdTimer),
+      onpointercancel: () => clearTimeout(holdTimer),
+      onclick: () => {
+        if (!held) {
+          window.dispatchEvent(new CustomEvent("ps:open-file-picker"));
+        }
+        held = false;
+      },
+    });
+  }
 
   barEl.append(undoBtn, redoBtn, saveBtn, filesBtn);
   barEl._toolButtons = toolButtons;

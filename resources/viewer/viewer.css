@@ -553,6 +553,22 @@ body.pdf-studio-minimal .pdf-pencil-bar {
   opacity: 0.78;
 }
 
+.pdf-pencil-ws-btn {
+  width: auto;
+  border-radius: 999px;
+  padding: 0 11px 0 9px;
+  gap: 6px;
+  background: light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.1));
+  font: 600 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+}
+
+.pdf-pencil-ws-name {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .pdf-pencil-dot {
   position: absolute;
   top: 6px;

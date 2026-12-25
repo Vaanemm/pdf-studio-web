@@ -200,15 +200,16 @@ export async function listFolders(parentId = "root", { interactive = true } = {}
   return json.files ?? [];
 }
 
-export async function listPdfsRecursive(rootFolderId, maxResults = 500) {
-  const results = [];
+export async function listWorkspaceContents(rootFolderId, maxResults = 500) {
+  const folders = [];
+  const pdfs = [];
   const seenFiles = new Set();
   const visitedFolders = new Set([rootFolderId]);
-  const queue = [{ id: rootFolderId, prefix: "" }];
+  const queue = [{ id: rootFolderId, prefix: "", isRoot: true }];
   let crawledFolders = 0;
 
-  async function processFolder({ id, prefix }) {
-    if (results.length >= maxResults) return;
+  async function processFolder({ id, prefix, isRoot }) {
+    if (pdfs.length >= maxResults) return;
     const q = `trashed = false and '${id}' in parents and (mimeType = 'application/pdf' or mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/vnd.google-apps.shortcut')`;
     const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,mimeType,modifiedTime,shortcutDetails(targetId,targetMimeType))&orderBy=name&pageSize=200&includeItemsFromAllDrives=true&supportsAllDrives=true`;
     const resp = await driveFetch(url, {}, { interactive: false });
@@ -221,34 +222,47 @@ export async function listPdfsRecursive(rootFolderId, maxResults = 500) {
       if (!effectiveId) continue;
 
       if (effectiveMime === "application/vnd.google-apps.folder") {
+        if (isRoot && !SKIP_FOLDERS.test(file.name)) {
+          folders.push({
+            id: effectiveId,
+            path: `gdrive:${effectiveId}`,
+            name: file.name,
+          });
+        }
         if (!SKIP_FOLDERS.test(file.name) && !visitedFolders.has(effectiveId) && visitedFolders.size < MAX_CRAWL_FOLDERS) {
           visitedFolders.add(effectiveId);
-          queue.push({ id: effectiveId, prefix: relPath });
+          queue.push({ id: effectiveId, prefix: relPath, isRoot: false });
         }
       } else if (effectiveMime === "application/pdf" && !seenFiles.has(effectiveId)) {
         seenFiles.add(effectiveId);
-        results.push({
+        pdfs.push({
           id: effectiveId,
           path: `gdrive:${effectiveId}`,
           name: file.name,
           relPath,
           modifiedTime: file.modifiedTime,
         });
-        if (results.length >= maxResults) {
+        if (pdfs.length >= maxResults) {
           break;
         }
       }
     }
   }
 
-  while (queue.length && results.length < maxResults && crawledFolders < MAX_CRAWL_FOLDERS) {
+  while (queue.length && pdfs.length < maxResults && crawledFolders < MAX_CRAWL_FOLDERS) {
     const batch = queue.splice(0, Math.min(CRAWL_CONCURRENCY, MAX_CRAWL_FOLDERS - crawledFolders));
     crawledFolders += batch.length;
     await Promise.all(batch.map(processFolder));
   }
 
-  results.sort((a, b) => a.relPath.localeCompare(b.relPath));
-  return results;
+  folders.sort((a, b) => a.name.localeCompare(b.name));
+  pdfs.sort((a, b) => a.relPath.localeCompare(b.relPath));
+  return { folders, pdfs };
+}
+
+export async function listPdfsRecursive(rootFolderId, maxResults = 500) {
+  const { pdfs } = await listWorkspaceContents(rootFolderId, maxResults);
+  return pdfs;
 }
 
 export async function downloadFile(fileId) {

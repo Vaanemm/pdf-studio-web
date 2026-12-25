@@ -19,6 +19,7 @@ function getPdfEngine() {
 }
 
 globalThis.__PDF_STUDIO_FONTS_BASE__ = "./resources/fonts/";
+globalThis.__PDF_STUDIO_WEB__ = true;
 
 const STATE_KEY = "ps_web_state_v1";
 const PRESET_SCALES = new Set(["auto", "page-width", "page-fit", "page-actual", "page-height"]);
@@ -100,6 +101,15 @@ function listWorkspaces() {
   return Object.values(state.workspaces).sort((a, b) => (b.lastOpened ?? 0) - (a.lastOpened ?? 0));
 }
 
+function emitWorkspaceChanged() {
+  const ws = getWorkspace(state.activeWorkspace);
+  window.dispatchEvent(
+    new CustomEvent("ps:workspace-changed", {
+      detail: { workspace: ws ? { name: ws.name, path: ws.path } : null },
+    }),
+  );
+}
+
 function touchWorkspace(wsPath, info = {}) {
   const existing = state.workspaces[wsPath];
   if (existing) {
@@ -120,6 +130,7 @@ function touchWorkspace(wsPath, info = {}) {
   }
   state.activeWorkspace = wsPath;
   saveState();
+  emitWorkspaceChanged();
   return state.workspaces[wsPath];
 }
 
@@ -205,6 +216,7 @@ function removeWorkspace(wsPath) {
     state.activeWorkspace = listWorkspaces()[0]?.path ?? null;
   }
   saveState();
+  emitWorkspaceChanged();
 }
 
 // --- In-memory PDF document wrapper (mirrors src/document.cjs) ---------------------------
@@ -624,7 +636,7 @@ function performUndoRedo(isRedo) {
   }
 }
 
-async function switchWorkspace(wsPath) {
+async function switchWorkspace(wsPath, { openPicker = true } = {}) {
   const ws = getWorkspace(wsPath);
   if (!ws) return false;
   if (activeFile) {
@@ -637,7 +649,10 @@ async function switchWorkspace(wsPath) {
   } else {
     activeFile = null;
     sendEmptyState();
-    emitShellAction("open-file-picker");
+    toast(`Workspace: ${ws.name}`);
+    if (openPicker) {
+      emitShellAction("open-file-picker");
+    }
   }
   return true;
 }
@@ -900,6 +915,388 @@ function openDriveWorkspaceModal() {
   });
 }
 
+// --- Unified iPad Workspaces & Files Hub Modal -------------------------------------------
+
+let activeHubBackdrop = null;
+
+function openIpadHubModal() {
+  activeHubBackdrop?.remove();
+  const backdrop = document.createElement("div");
+  backdrop.className = "ps-web-modal-backdrop";
+  const modal = document.createElement("div");
+  modal.className = "ps-web-modal ps-hub-modal";
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-label", "Workspaces and Files");
+  backdrop.append(modal);
+  document.body.append(backdrop);
+  activeHubBackdrop = backdrop;
+
+  const close = () => {
+    if (activeHubBackdrop === backdrop) {
+      activeHubBackdrop = null;
+    }
+    backdrop.remove();
+  };
+  backdrop.addEventListener("mousedown", (event) => {
+    if (event.target === backdrop) close();
+  });
+
+  const header = document.createElement("div");
+  header.className = "ps-hub-header";
+  const titleWrap = document.createElement("div");
+  titleWrap.className = "ps-hub-title-wrap";
+  const titleEl = document.createElement("h2");
+  titleEl.textContent = "Workspaces & Files";
+  const badgeEl = document.createElement("span");
+  badgeEl.className = "ps-hub-active-badge";
+  titleWrap.append(titleEl, badgeEl);
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ps-hub-close";
+  closeBtn.setAttribute("aria-label", "Close");
+  closeBtn.textContent = "×";
+  closeBtn.onclick = close;
+  header.append(titleWrap, closeBtn);
+
+  const search = document.createElement("input");
+  search.type = "search";
+  search.className = "ps-hub-search";
+  search.placeholder = "Filter files or folders…";
+  search.autocomplete = "off";
+
+  const wsHead = document.createElement("div");
+  wsHead.className = "ps-hub-section-head";
+  const wsLabel = document.createElement("span");
+  wsLabel.textContent = "Workspaces";
+  const wsActions = document.createElement("div");
+  wsActions.className = "ps-hub-head-actions";
+  const addDriveBtn = document.createElement("button");
+  addDriveBtn.type = "button";
+  addDriveBtn.className = "ps-hub-mini-btn";
+  addDriveBtn.textContent = "+ Drive Folder";
+  addDriveBtn.onclick = () => {
+    close();
+    void openDriveWorkspaceModal();
+  };
+  const addLocalBtn = document.createElement("button");
+  addLocalBtn.type = "button";
+  addLocalBtn.className = "ps-hub-mini-btn";
+  addLocalBtn.textContent = "+ Local PDF";
+  addLocalBtn.onclick = () => {
+    close();
+    void openLocalPdfDialog();
+  };
+  wsActions.append(addDriveBtn, addLocalBtn);
+  wsHead.append(wsLabel, wsActions);
+
+  const wsStrip = document.createElement("div");
+  wsStrip.className = "ps-hub-ws-strip";
+
+  const list = document.createElement("div");
+  list.className = "ps-hub-list";
+
+  modal.append(header, search, wsHead, wsStrip, list);
+
+  let loadedFolders = [];
+  let loadedPdfs = [];
+  let loadError = "";
+  let needsSignIn = false;
+  let loading = false;
+  let loadTicket = 0;
+
+  function makeSectionHead(text) {
+    const el = document.createElement("div");
+    el.className = "ps-hub-section-label";
+    el.textContent = text;
+    return el;
+  }
+
+  function renderWorkspaces() {
+    const ws = getWorkspace(state.activeWorkspace);
+    badgeEl.textContent = ws ? `Workspace: ${ws.name}` : "No workspace";
+    wsStrip.innerHTML = "";
+    const all = listWorkspaces();
+    if (!all.length) {
+      const empty = document.createElement("span");
+      empty.className = "ps-hub-empty-inline";
+      empty.textContent = "No workspaces yet — tap + Drive Folder";
+      wsStrip.append(empty);
+      return;
+    }
+    for (const item of all) {
+      const isActive = item.path === state.activeWorkspace;
+      const chip = document.createElement("div");
+      chip.className = `ps-hub-ws-chip${isActive ? " active" : ""}`;
+      const main = document.createElement("button");
+      main.type = "button";
+      main.className = "ps-hub-ws-chip-btn";
+      main.textContent = `📁 ${item.name}`;
+      const meta = document.createElement("span");
+      meta.className = "ps-hub-ws-chip-meta";
+      meta.textContent = isActive ? "Active" : `${item.openFiles?.length ?? 0}`;
+      main.append(meta);
+      main.onclick = async () => {
+        if (isActive) return;
+        await switchWorkspace(item.path, { openPicker: false });
+        renderWorkspaces();
+        void refreshContents();
+      };
+      chip.append(main);
+      if (!isActive) {
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "ps-hub-ws-chip-x";
+        rm.title = "Remove workspace";
+        rm.textContent = "×";
+        rm.onclick = (e) => {
+          e.stopPropagation();
+          removeWorkspace(item.path);
+          renderWorkspaces();
+          void refreshContents();
+        };
+        chip.append(rm);
+      }
+      wsStrip.append(chip);
+    }
+  }
+
+  function renderContents() {
+    list.innerHTML = "";
+    const ws = getWorkspace(state.activeWorkspace);
+    const q = search.value.trim().toLowerCase();
+
+    if (needsSignIn) {
+      const banner = document.createElement("div");
+      banner.className = "ps-hub-signin-banner";
+      const txt = document.createElement("span");
+      txt.textContent = "Sign in to Google Drive to browse all folders & PDFs.";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ps-web-btn primary";
+      btn.textContent = "Sign In";
+      btn.onclick = async () => {
+        try {
+          btn.disabled = true;
+          btn.textContent = "Connecting…";
+          await gdrive.signIn({ interactive: true });
+          needsSignIn = false;
+          void refreshContents();
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = "Sign In";
+          toast(err?.message || "Google sign-in failed", "error");
+        }
+      };
+      banner.append(txt, btn);
+      list.append(banner);
+    }
+
+    if (!ws) {
+      const empty = document.createElement("div");
+      empty.className = "ps-empty-list";
+      empty.textContent = "Choose a Drive folder or open a local PDF to get started.";
+      list.append(empty);
+      return;
+    }
+
+    const openFiles = (ws.openFiles ?? []).filter(
+      (f) => !q || f.name.toLowerCase().includes(q) || (f.relPath || "").toLowerCase().includes(q),
+    );
+    const openSet = new Set((ws.openFiles ?? []).map((f) => f.path));
+
+    if (openFiles.length) {
+      list.append(makeSectionHead("Open in Workspace"));
+      for (const entry of openFiles) {
+        const doc = openDocs.get(entry.path);
+        const row = document.createElement("div");
+        row.className = `ps-hub-row${entry.path === activeFile ? " active" : ""}`;
+        const main = document.createElement("button");
+        main.type = "button";
+        main.className = "ps-hub-row-main";
+        const name = document.createElement("span");
+        name.className = "ps-hub-row-title";
+        if (doc?.dirty) {
+          const dot = document.createElement("span");
+          dot.className = "ps-dirty-dot";
+          name.append(dot);
+        }
+        name.append(`📄 ${entry.name}`);
+        main.append(name);
+        if (entry.relPath && entry.relPath !== entry.name) {
+          const sub = document.createElement("span");
+          sub.className = "ps-hub-row-sub";
+          sub.textContent = entry.relPath;
+          main.append(sub);
+        }
+        main.onclick = async () => {
+          close();
+          await openFile(entry.path, { name: entry.name, relPath: entry.relPath });
+        };
+        const meta = document.createElement("span");
+        meta.className = "ps-hub-row-meta";
+        meta.textContent = `${entry.path === activeFile ? "Active · " : ""}p.${entry.page || 1}`;
+        const closeFileBtn = document.createElement("button");
+        closeFileBtn.type = "button";
+        closeFileBtn.className = "ps-tab-close";
+        closeFileBtn.title = "Close PDF";
+        closeFileBtn.textContent = "×";
+        closeFileBtn.onclick = async (e) => {
+          e.stopPropagation();
+          await closeSpecificFile(entry.path);
+          renderWorkspaces();
+          renderContents();
+        };
+        row.append(main, meta, closeFileBtn);
+        list.append(row);
+      }
+    }
+
+    const filteredFolders = loadedFolders.filter((f) => !q || f.name.toLowerCase().includes(q));
+    if (filteredFolders.length) {
+      list.append(makeSectionHead("Subfolders (Switch as Workspace)"));
+      for (const folder of filteredFolders) {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "ps-hub-row ps-hub-row-btn";
+        const name = document.createElement("span");
+        name.className = "ps-hub-row-title";
+        name.textContent = `📁 ${folder.name}`;
+        const meta = document.createElement("span");
+        meta.className = "ps-hub-row-meta";
+        meta.textContent = "Open as workspace";
+        row.append(name, meta);
+        row.onclick = async () => {
+          const wsPath = `gdrive:${folder.id}`;
+          if (activeFile) {
+            await flushCurrentFileEdits();
+          }
+          touchWorkspace(wsPath, { name: folder.name, source: "gdrive", folderId: folder.id });
+          toast(`Workspace: ${folder.name}`);
+          const targetWs = getWorkspace(wsPath);
+          if (targetWs?.activeFile) {
+            void loadFileIntoViewer(targetWs.activeFile);
+          } else {
+            activeFile = null;
+            sendEmptyState();
+          }
+          renderWorkspaces();
+          void refreshContents();
+        };
+        list.append(row);
+      }
+    }
+
+    const filteredPdfs = loadedPdfs.filter(
+      (f) => !openSet.has(f.path) && (!q || f.name.toLowerCase().includes(q) || (f.relPath || "").toLowerCase().includes(q)),
+    );
+    if (loading) {
+      const loadingEl = document.createElement("div");
+      loadingEl.className = "ps-empty-list";
+      loadingEl.textContent = "Loading files from Google Drive…";
+      list.append(loadingEl);
+    } else if (loadError) {
+      const errEl = document.createElement("div");
+      errEl.className = "ps-empty-list";
+      errEl.textContent = loadError;
+      list.append(errEl);
+    } else if (filteredPdfs.length) {
+      list.append(makeSectionHead("Files"));
+      for (const pdf of filteredPdfs) {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "ps-hub-row ps-hub-row-btn";
+        const left = document.createElement("div");
+        left.className = "ps-hub-row-main";
+        const name = document.createElement("span");
+        name.className = "ps-hub-row-title";
+        name.textContent = `📄 ${pdf.name}`;
+        left.append(name);
+        if (pdf.relPath && pdf.relPath !== pdf.name) {
+          const sub = document.createElement("span");
+          sub.className = "ps-hub-row-sub";
+          sub.textContent = pdf.relPath;
+          left.append(sub);
+        }
+        const meta = document.createElement("span");
+        meta.className = "ps-hub-row-meta";
+        meta.textContent = "Open";
+        row.append(left, meta);
+        row.onclick = async () => {
+          close();
+          await openFile(pdf.path, { name: pdf.name, relPath: pdf.relPath, driveId: pdf.id, folderId: ws.folderId });
+        };
+        list.append(row);
+      }
+    } else if (!openFiles.length && !filteredFolders.length && !needsSignIn) {
+      const empty = document.createElement("div");
+      empty.className = "ps-empty-list";
+      empty.textContent = q ? "No matching files or folders." : "No PDFs or subfolders found in this workspace.";
+      list.append(empty);
+    }
+  }
+
+  async function refreshContents() {
+    const ticket = ++loadTicket;
+    const ws = getWorkspace(state.activeWorkspace);
+    loadedFolders = [];
+    loadedPdfs = [];
+    loadError = "";
+    needsSignIn = false;
+
+    if (!ws) {
+      loading = false;
+      renderContents();
+      return;
+    }
+
+    loading = true;
+    renderContents();
+
+    if (ws.source === "gdrive" && ws.folderId && navigator.onLine && gdrive.getClientId()) {
+      if (!gdrive.isSignedIn()) {
+        needsSignIn = true;
+      } else {
+        try {
+          const { folders, pdfs } = await gdrive.listWorkspaceContents(ws.folderId);
+          if (ticket !== loadTicket) return;
+          loadedFolders = folders;
+          loadedPdfs = pdfs;
+          for (const pdf of pdfs) {
+            driveMetaCache.set(pdf.path, {
+              name: pdf.name,
+              relPath: pdf.relPath,
+              driveId: pdf.id,
+              folderId: ws.folderId,
+            });
+          }
+          loading = false;
+          renderContents();
+          return;
+        } catch (err) {
+          if (ticket !== loadTicket) return;
+          if (err?.message === "AUTH_REQUIRED") {
+            needsSignIn = true;
+          } else {
+            loadError = err?.message || "Could not load Google Drive folder.";
+          }
+        }
+      }
+    }
+
+    const cached = await listCachedFilesInFolder(ws.folderId || "local");
+    if (ticket !== loadTicket) return;
+    loadedPdfs = cached.map((item) => ({ path: item.id, name: item.name, relPath: item.name, id: item.driveId }));
+    loading = false;
+    renderContents();
+  }
+
+  search.addEventListener("input", renderContents);
+  renderWorkspaces();
+  void refreshContents();
+}
+
+window.addEventListener("ps:open-ipad-hub", () => openIpadHubModal());
+
 // --- Viewer message router ---------------------------------------------------------------
 
 async function handleViewerMessage(msg) {
@@ -908,6 +1305,7 @@ async function handleViewerMessage(msg) {
     case "ready": {
       viewerReady = true;
       emitShellAction("toolbar-hidden", { hidden: Boolean(state.toolbarHidden) });
+      emitWorkspaceChanged();
       const ws = getWorkspace(state.activeWorkspace);
       if (ws?.activeFile) {
         const ok = await loadFileIntoViewer(ws.activeFile);
