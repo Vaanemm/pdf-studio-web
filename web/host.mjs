@@ -1,0 +1,1121 @@
+/**
+ * Browser/iPad PWA host shim for PDF Studio.
+ * Synchronously installs `window.acquireVsCodeApi` and `window.pdfStudio` so the exact same
+ * `resources/viewer/*` code runs unchanged in iPad Safari, with IndexedDB offline caching
+ * and direct Google Drive REST API v3 sync.
+ */
+import * as gdrive from "./gdrive.mjs";
+import {
+  deleteCachedFile,
+  getCachedFile,
+  listCachedFilesInFolder,
+  listDirtyFiles,
+  putCachedFile,
+} from "./storage.mjs";
+
+let pdfEnginePromise = null;
+function getPdfEngine() {
+  return (pdfEnginePromise ??= import("./pdf-engine.mjs"));
+}
+
+globalThis.__PDF_STUDIO_FONTS_BASE__ = "./resources/fonts/";
+
+const STATE_KEY = "ps_web_state_v1";
+const PRESET_SCALES = new Set(["auto", "page-width", "page-fit", "page-actual", "page-height"]);
+
+function validScale(scale) {
+  if (scale === null || scale === undefined) return null;
+  const str = String(scale).trim();
+  if (!str) return null;
+  if (PRESET_SCALES.has(str)) return str;
+  const num = Number(str);
+  if (Number.isFinite(num) && num >= 0.1 && num <= 10) {
+    return String(num);
+  }
+  return null;
+}
+
+function cloneAnnotations(annotations) {
+  return Array.isArray(annotations) ? JSON.parse(JSON.stringify(annotations)) : [];
+}
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STATE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        workspaces: parsed?.workspaces && typeof parsed.workspaces === "object" ? parsed.workspaces : {},
+        activeWorkspace: parsed?.activeWorkspace ?? null,
+        fileViews: parsed?.fileViews && typeof parsed.fileViews === "object" ? parsed.fileViews : {},
+        preferences: parsed?.preferences && typeof parsed.preferences === "object" ? parsed.preferences : {},
+        toolbarHidden: Boolean(parsed?.toolbarHidden),
+      };
+    }
+  } catch {
+    // ignore corrupt state
+  }
+  return {
+    workspaces: {},
+    activeWorkspace: null,
+    fileViews: {},
+    preferences: {},
+    toolbarHidden: false,
+  };
+}
+
+const state = loadState();
+let saveStateTimer = 0;
+
+function saveState() {
+  clearTimeout(saveStateTimer);
+  saveStateTimer = setTimeout(() => {
+    try {
+      localStorage.setItem(STATE_KEY, JSON.stringify(state));
+    } catch {
+      // ignore quota failures
+    }
+  }, 150);
+}
+
+// Keep #pdf-config preferences in sync before viewer core.mjs reads it synchronously.
+const configMeta = document.getElementById("pdf-config");
+if (configMeta?.dataset.config) {
+  try {
+    const cfg = JSON.parse(configMeta.dataset.config);
+    cfg.preferences = state.preferences || {};
+    configMeta.dataset.config = JSON.stringify(cfg);
+  } catch {
+    // ignore
+  }
+}
+
+// --- State helpers -----------------------------------------------------------------------
+
+function getWorkspace(wsPath) {
+  return wsPath ? state.workspaces[wsPath] ?? null : null;
+}
+
+function listWorkspaces() {
+  return Object.values(state.workspaces).sort((a, b) => (b.lastOpened ?? 0) - (a.lastOpened ?? 0));
+}
+
+function touchWorkspace(wsPath, info = {}) {
+  const existing = state.workspaces[wsPath];
+  if (existing) {
+    existing.lastOpened = Date.now();
+    if (info.name) existing.name = info.name;
+    if (info.folderId) existing.folderId = info.folderId;
+    if (info.source) existing.source = info.source;
+  } else {
+    state.workspaces[wsPath] = {
+      path: wsPath,
+      name: info.name || "Workspace",
+      source: info.source || "local",
+      folderId: info.folderId || null,
+      lastOpened: Date.now(),
+      openFiles: [],
+      activeFile: null,
+    };
+  }
+  state.activeWorkspace = wsPath;
+  saveState();
+  return state.workspaces[wsPath];
+}
+
+function ensureOpenFile(wsPath, filePath, meta = {}) {
+  const ws = touchWorkspace(wsPath);
+  const idx = ws.openFiles.findIndex((f) => f.path === filePath);
+  let entry;
+  if (idx !== -1) {
+    entry = ws.openFiles.splice(idx, 1)[0];
+    if (meta.name) entry.name = meta.name;
+    if (meta.relPath) entry.relPath = meta.relPath;
+    if (meta.driveId) entry.driveId = meta.driveId;
+    if (meta.source) entry.source = meta.source;
+  } else {
+    const remembered = state.fileViews[filePath];
+    entry = {
+      path: filePath,
+      name: meta.name || "document.pdf",
+      relPath: meta.relPath || meta.name || "document.pdf",
+      source: meta.source || (filePath.startsWith("gdrive:") ? "gdrive" : "local"),
+      driveId: meta.driveId || (filePath.startsWith("gdrive:") ? filePath.slice("gdrive:".length) : null),
+      page: remembered?.page ?? 1,
+      scale: validScale(remembered?.scale) ?? "auto",
+      left: remembered?.left ?? null,
+      top: remembered?.top ?? null,
+    };
+  }
+  entry.scale = validScale(entry.scale) ?? "auto";
+  ws.openFiles.unshift(entry);
+  ws.activeFile = filePath;
+  saveState();
+  return entry;
+}
+
+function updateFileView(wsPath, filePath, view) {
+  if (!view || typeof view !== "object") return;
+  const apply = (target) => {
+    if (typeof view.page === "number" && Number.isFinite(view.page) && view.page >= 1) {
+      target.page = view.page;
+    }
+    const nextScale = validScale(view.scale);
+    if (nextScale) {
+      target.scale = nextScale;
+    }
+    if (typeof view.left === "number" && Number.isFinite(view.left)) {
+      target.left = view.left;
+    } else if (view.left === null) {
+      target.left = null;
+    }
+    if (typeof view.top === "number" && Number.isFinite(view.top)) {
+      target.top = view.top;
+    } else if (view.top === null) {
+      target.top = null;
+    }
+  };
+  const remembered =
+    state.fileViews[filePath] ?? (state.fileViews[filePath] = { page: 1, scale: "auto", left: null, top: null });
+  apply(remembered);
+  const ws = getWorkspace(wsPath);
+  const entry = ws?.openFiles.find((f) => f.path === filePath);
+  if (entry) {
+    apply(entry);
+  }
+  saveState();
+}
+
+function removeOpenFile(wsPath, filePath) {
+  const ws = getWorkspace(wsPath);
+  if (!ws) return null;
+  const idx = ws.openFiles.findIndex((f) => f.path === filePath);
+  if (idx !== -1) ws.openFiles.splice(idx, 1);
+  if (ws.activeFile === filePath) {
+    const next = ws.openFiles[Math.min(idx, ws.openFiles.length - 1)] ?? null;
+    ws.activeFile = next ? next.path : null;
+  }
+  saveState();
+  return ws.activeFile;
+}
+
+function removeWorkspace(wsPath) {
+  delete state.workspaces[wsPath];
+  if (state.activeWorkspace === wsPath) {
+    state.activeWorkspace = listWorkspaces()[0]?.path ?? null;
+  }
+  saveState();
+}
+
+// --- In-memory PDF document wrapper (mirrors src/document.cjs) ---------------------------
+
+class BrowserPdfDoc {
+  constructor(id, meta, baseBytes, parsed) {
+    this.id = id;
+    this.name = meta.name || "document.pdf";
+    this.source = meta.source || "local";
+    this.driveId = meta.driveId || null;
+    this.folderId = meta.folderId || null;
+    this.baseBytes = baseBytes instanceof Uint8Array ? baseBytes : new Uint8Array(baseBytes);
+    this.viewBytes = parsed.viewBytes;
+    this.readOnly = parsed.readOnly;
+    this.state = {
+      annotations: cloneAnnotations(parsed.annotations),
+      formData: null,
+    };
+    this.undoStack = [];
+    this.redoStack = [];
+    this.dirty = false;
+  }
+
+  viewPayload() {
+    const data = this.state.formData ?? this.viewBytes;
+    return {
+      // Clone so pdf.js transferring the buffer to its worker never detaches our cached copy.
+      data: (data instanceof Uint8Array ? data : new Uint8Array(data)).slice(),
+      annotations: cloneAnnotations(this.state.annotations),
+      readOnly: this.readOnly,
+    };
+  }
+
+  commit(label, annotations, formData = undefined) {
+    const prev = {
+      annotations: cloneAnnotations(this.state.annotations),
+      formData: this.state.formData,
+    };
+    const next = {
+      annotations: annotations !== undefined ? cloneAnnotations(annotations) : cloneAnnotations(this.state.annotations),
+      formData: formData !== undefined ? formData : this.state.formData,
+    };
+    this.undoStack.push({ label, state: prev });
+    if (this.undoStack.length > 100) this.undoStack.shift();
+    this.redoStack = [];
+    this.state = next;
+    this.dirty = true;
+    emitSyncState();
+    return { needsFullReload: (prev.formData ?? null) !== (next.formData ?? null) };
+  }
+
+  undo() {
+    const entry = this.undoStack.pop();
+    if (!entry) return null;
+    const prev = this.state;
+    this.redoStack.push({ label: entry.label, state: prev });
+    this.state = entry.state;
+    this.dirty = true;
+    emitSyncState();
+    return {
+      label: entry.label,
+      annotations: cloneAnnotations(this.state.annotations),
+      needsFullReload: (prev.formData ?? null) !== (this.state.formData ?? null),
+    };
+  }
+
+  redo() {
+    const entry = this.redoStack.pop();
+    if (!entry) return null;
+    const prev = this.state;
+    this.undoStack.push({ label: entry.label, state: prev });
+    this.state = entry.state;
+    this.dirty = true;
+    emitSyncState();
+    return {
+      label: entry.label,
+      annotations: cloneAnnotations(this.state.annotations),
+      needsFullReload: (prev.formData ?? null) !== (this.state.formData ?? null),
+    };
+  }
+
+  async buildBytes(snapshot) {
+    const { mergeAnnotations, parsePdf } = await getPdfEngine();
+    const annotations = snapshot?.annotations ?? this.state.annotations;
+    const formData = snapshot?.formData ?? this.state.formData;
+    const source = formData ? new Uint8Array(formData) : this.baseBytes;
+    const outBytes = await mergeAnnotations(source, annotations);
+    this.baseBytes = outBytes;
+    const parsed = await parsePdf(outBytes);
+    this.viewBytes = parsed.viewBytes;
+    this.readOnly = parsed.readOnly;
+    this.state = {
+      annotations: cloneAnnotations(parsed.annotations),
+      formData: null,
+    };
+    return outBytes;
+  }
+}
+
+// --- Runtime host state ------------------------------------------------------------------
+
+const openDocs = new Map();
+const shellListeners = new Set();
+const stickyShellActions = new Map();
+const pendingSnapshots = new Map();
+let activeFile = null;
+let viewerReady = false;
+let pendingReqId = 1;
+let saveQueue = Promise.resolve();
+let syncingNow = false;
+
+function emitShellAction(action, payload) {
+  if (action === "empty-state" || action === "toolbar-hidden") {
+    stickyShellActions.set(action, payload);
+  }
+  for (const cb of shellListeners) {
+    cb({ action, payload });
+  }
+}
+
+function toast(message, kind = "info") {
+  emitShellAction("toast", { message, kind });
+}
+
+function emitSyncState() {
+  const doc = activeFile ? openDocs.get(activeFile) : null;
+  window.dispatchEvent(
+    new CustomEvent("ps:sync-state", {
+      detail: {
+        dirty: Boolean(doc?.dirty),
+        offline: !navigator.onLine,
+        syncing: syncingNow,
+      },
+    }),
+  );
+}
+
+function postToViewer(msg) {
+  window.postMessage(msg, "*");
+}
+
+function requestSnapshot(flush = true, timeoutMs = 4000) {
+  if (!viewerReady || !activeFile) {
+    const doc = activeFile ? openDocs.get(activeFile) : null;
+    return Promise.resolve({ annotations: doc ? doc.state.annotations : [] });
+  }
+  const requestId = `snap-${pendingReqId++}`;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingSnapshots.delete(requestId);
+      const doc = activeFile ? openDocs.get(activeFile) : null;
+      resolve({ annotations: doc ? doc.state.annotations : [] });
+    }, timeoutMs);
+    pendingSnapshots.set(requestId, (snapshot) => {
+      clearTimeout(timer);
+      resolve(snapshot);
+    });
+    postToViewer({ type: "request-snapshot", requestId, flush });
+  });
+}
+
+async function flushCurrentFileEdits() {
+  if (!activeFile) return;
+  const doc = openDocs.get(activeFile);
+  if (!doc) return;
+  const snap = await requestSnapshot(true);
+  if (snap?.viewState && (!snap.viewState.filePath || snap.viewState.filePath === activeFile)) {
+    updateFileView(state.activeWorkspace, activeFile, snap.viewState);
+  }
+  if (snap && Array.isArray(snap.annotations)) {
+    const prevStr = JSON.stringify(doc.state.annotations);
+    const nextStr = JSON.stringify(snap.annotations);
+    if (prevStr !== nextStr || snap.formData) {
+      doc.commit("Edit", snap.annotations, snap.formData ?? undefined);
+    }
+  }
+}
+
+function sendEmptyState() {
+  const ws = getWorkspace(state.activeWorkspace);
+  emitShellAction("empty-state", {
+    show: true,
+    workspace: ws ? { name: ws.name, path: ws.path } : null,
+  });
+  emitSyncState();
+}
+
+async function fetchOrLoadDoc(filePath, meta = {}) {
+  const existing = openDocs.get(filePath);
+  if (existing) {
+    return existing;
+  }
+  const { parsePdf } = await getPdfEngine();
+  const cached = await getCachedFile(filePath);
+  if (filePath.startsWith("gdrive:")) {
+    const driveId = meta.driveId || filePath.slice("gdrive:".length);
+    const ws = getWorkspace(state.activeWorkspace);
+    // Prefer dirty offline edits so we never clobber unsynced work.
+    if (cached?.dirty) {
+      const bytes = new Uint8Array(cached.bytes);
+      const doc = new BrowserPdfDoc(filePath, { name: cached.name, source: "gdrive", driveId, folderId: cached.folderId }, bytes, await parsePdf(bytes));
+      doc.dirty = true;
+      openDocs.set(filePath, doc);
+      return doc;
+    }
+    if (navigator.onLine && gdrive.getClientId()) {
+      try {
+        toast("Downloading from Google Drive…");
+        const bytes = await gdrive.downloadFile(driveId);
+        const name = meta.name || cached?.name || "document.pdf";
+        const folderId = meta.folderId || cached?.folderId || ws?.folderId || null;
+        await putCachedFile({ id: filePath, name, source: "gdrive", driveId, folderId, bytes, dirty: false });
+        const doc = new BrowserPdfDoc(filePath, { name, source: "gdrive", driveId, folderId }, bytes, await parsePdf(bytes));
+        openDocs.set(filePath, doc);
+        return doc;
+      } catch (err) {
+        if (!cached) {
+          throw err;
+        }
+        toast("Offline — opened cached copy");
+      }
+    }
+    if (cached?.bytes) {
+      const bytes = new Uint8Array(cached.bytes);
+      const doc = new BrowserPdfDoc(filePath, { name: cached.name, source: "gdrive", driveId, folderId: cached.folderId }, bytes, await parsePdf(bytes));
+      openDocs.set(filePath, doc);
+      return doc;
+    }
+    throw new Error("PDF not cached offline. Connect to Wi-Fi to download it.");
+  }
+
+  if (!cached?.bytes) {
+    throw new Error("Local PDF not found in browser storage.");
+  }
+  const bytes = new Uint8Array(cached.bytes);
+  const doc = new BrowserPdfDoc(filePath, { name: cached.name, source: "local", folderId: cached.folderId }, bytes, await parsePdf(bytes));
+  openDocs.set(filePath, doc);
+  return doc;
+}
+
+async function loadFileIntoViewer(filePath, meta = {}) {
+  let doc;
+  try {
+    doc = await fetchOrLoadDoc(filePath, meta);
+  } catch (err) {
+    toast(err?.message || String(err), "error");
+    return false;
+  }
+  const wsPath = state.activeWorkspace || (doc.source === "local" ? "local:default" : `gdrive:${doc.folderId || "root"}`);
+  if (!state.workspaces[wsPath]) {
+    touchWorkspace(wsPath, { name: doc.source === "local" ? "Local PDFs" : "Google Drive", source: doc.source, folderId: doc.folderId });
+  }
+  const entry = ensureOpenFile(wsPath, filePath, { name: doc.name, relPath: meta.relPath || doc.name, source: doc.source, driveId: doc.driveId });
+  activeFile = filePath;
+  document.title = doc.name;
+
+  const viewState = {
+    page: entry.page || 1,
+    scale: validScale(entry.scale) ?? "auto",
+    left: entry.left ?? null,
+    top: entry.top ?? null,
+  };
+  emitShellAction("empty-state", { show: false });
+  postToViewer({
+    type: "load",
+    ...doc.viewPayload(),
+    filePath,
+    fileName: doc.name,
+    page: viewState.page,
+    viewState,
+  });
+  emitSyncState();
+  return true;
+}
+
+async function saveActiveFile() {
+  if (!activeFile) return false;
+  const targetId = activeFile;
+  const doc = openDocs.get(targetId);
+  if (!doc) return false;
+
+  const run = async () => {
+    syncingNow = true;
+    emitSyncState();
+    try {
+      const snapshot = await requestSnapshot(true);
+      const outBytes = await doc.buildBytes(snapshot);
+      await putCachedFile({
+        id: doc.id,
+        name: doc.name,
+        source: doc.source,
+        driveId: doc.driveId,
+        folderId: doc.folderId,
+        bytes: outBytes,
+        dirty: doc.source === "gdrive",
+      });
+      if (doc.source === "gdrive" && doc.driveId) {
+        if (!navigator.onLine) {
+          doc.dirty = true;
+          toast("Saved offline — will sync when online");
+          return true;
+        }
+        try {
+          await gdrive.uploadFile(doc.driveId, outBytes);
+          doc.dirty = false;
+          await putCachedFile({
+            id: doc.id,
+            name: doc.name,
+            source: "gdrive",
+            driveId: doc.driveId,
+            folderId: doc.folderId,
+            bytes: outBytes,
+            dirty: false,
+          });
+          toast(`Synced ${doc.name} to Google Drive`);
+          return true;
+        } catch (err) {
+          doc.dirty = true;
+          toast(`Saved locally — Drive sync failed: ${err.message || err}`, "error");
+          return true;
+        }
+      }
+      doc.dirty = false;
+      toast(`Saved ${doc.name} locally`);
+      return true;
+    } catch (err) {
+      toast(`Save failed: ${err.message || err}`, "error");
+      return false;
+    } finally {
+      syncingNow = false;
+      emitSyncState();
+    }
+  };
+
+  const promise = saveQueue.then(run);
+  saveQueue = promise.catch(() => {});
+  return promise;
+}
+
+async function syncOfflineFiles() {
+  if (!navigator.onLine || !gdrive.getClientId() || !gdrive.isSignedIn()) {
+    emitSyncState();
+    return;
+  }
+  const dirty = await listDirtyFiles();
+  if (!dirty.length) {
+    emitSyncState();
+    return;
+  }
+  syncingNow = true;
+  emitSyncState();
+  let synced = 0;
+  for (const item of dirty) {
+    try {
+      await gdrive.uploadFile(item.driveId, new Uint8Array(item.bytes));
+      await putCachedFile({ ...item, dirty: false });
+      const openDoc = openDocs.get(item.id);
+      if (openDoc) openDoc.dirty = false;
+      synced++;
+    } catch {
+      // Leave dirty for next online retry
+    }
+  }
+  syncingNow = false;
+  emitSyncState();
+  if (synced > 0) {
+    toast(`Synced ${synced} offline PDF${synced > 1 ? "s" : ""} to Google Drive`);
+  }
+}
+
+async function exportActivePdf() {
+  if (!activeFile) return false;
+  const doc = openDocs.get(activeFile);
+  if (!doc) return false;
+  const snapshot = await requestSnapshot(true);
+  const outBytes = await doc.buildBytes(snapshot);
+  const file = new File([outBytes], doc.name, { type: "application/pdf" });
+  if (navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: doc.name });
+      return true;
+    } catch {
+      // Fall through to download if share sheet unsupported
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = doc.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return true;
+}
+
+function performUndoRedo(isRedo) {
+  if (!activeFile) return;
+  const doc = openDocs.get(activeFile);
+  if (!doc) return;
+  const res = isRedo ? doc.redo() : doc.undo();
+  if (!res) return;
+  if (res.needsFullReload) {
+    const ws = getWorkspace(state.activeWorkspace);
+    const entry = ws?.openFiles.find((f) => f.path === activeFile);
+    postToViewer({
+      type: "load",
+      ...doc.viewPayload(),
+      filePath: activeFile,
+      fileName: doc.name,
+      page: entry?.page || 1,
+      viewState: entry,
+    });
+  } else {
+    postToViewer({ type: "annotations", annotations: res.annotations });
+  }
+}
+
+async function switchWorkspace(wsPath) {
+  const ws = getWorkspace(wsPath);
+  if (!ws) return false;
+  if (activeFile) {
+    await flushCurrentFileEdits();
+  }
+  touchWorkspace(wsPath);
+  if (ws.activeFile) {
+    await loadFileIntoViewer(ws.activeFile);
+    toast(`Workspace: ${ws.name}`);
+  } else {
+    activeFile = null;
+    sendEmptyState();
+    emitShellAction("open-file-picker");
+  }
+  return true;
+}
+
+async function openFile(filePath, meta = {}) {
+  if (activeFile === filePath) return true;
+  if (activeFile) {
+    await flushCurrentFileEdits();
+  }
+  return loadFileIntoViewer(filePath, meta);
+}
+
+async function cycleOpenFile(delta) {
+  const ws = getWorkspace(state.activeWorkspace);
+  if (!ws || ws.openFiles.length <= 1) return;
+  const idx = ws.openFiles.findIndex((f) => f.path === activeFile);
+  const start = idx === -1 ? 0 : idx;
+  const next = ws.openFiles[(start + delta + ws.openFiles.length) % ws.openFiles.length];
+  if (next) {
+    await openFile(next.path);
+  }
+}
+
+async function closeSpecificFile(filePath) {
+  const isActive = filePath === activeFile;
+  if (isActive) {
+    await flushCurrentFileEdits();
+  }
+  const doc = openDocs.get(filePath);
+  if (doc?.dirty && doc.source === "gdrive" && navigator.onLine) {
+    await saveActiveFile();
+  }
+  openDocs.delete(filePath);
+  const nextPath = state.activeWorkspace ? removeOpenFile(state.activeWorkspace, filePath) : null;
+  if (isActive) {
+    if (nextPath) {
+      await loadFileIntoViewer(nextPath);
+    } else {
+      activeFile = null;
+      sendEmptyState();
+    }
+  }
+  return true;
+}
+
+function getShellState() {
+  const ws = getWorkspace(state.activeWorkspace);
+  const openFiles = (ws?.openFiles ?? []).map((entry) => {
+    const doc = openDocs.get(entry.path);
+    return {
+      path: entry.path,
+      name: entry.name,
+      relPath: entry.relPath || entry.name,
+      page: entry.page || 1,
+      dirty: Boolean(doc?.dirty),
+      exists: true,
+    };
+  });
+  return {
+    activeWorkspace: ws ? { path: ws.path, name: ws.name } : null,
+    workspaces: listWorkspaces().map((w) => ({
+      path: w.path,
+      name: w.name,
+      openCount: w.openFiles?.length ?? 0,
+      lastOpened: w.lastOpened ?? 0,
+    })),
+    openFiles,
+    activeFile,
+    toolbarHidden: Boolean(state.toolbarHidden),
+  };
+}
+
+// --- Local file pickers ------------------------------------------------------------------
+
+function pickLocalFile(accept) {
+  return new Promise((resolve) => {
+    const input = Object.assign(document.createElement("input"), { type: "file", accept });
+    input.addEventListener("cancel", () => resolve(null));
+    input.addEventListener("change", () => resolve(input.files?.[0] ?? null));
+    input.click();
+  });
+}
+
+async function openLocalPdfDialog() {
+  const file = await pickLocalFile("application/pdf");
+  if (!file) return false;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const id = `local:${file.name}:${file.size}`;
+  const wsPath = state.activeWorkspace || "local:default";
+  if (!state.workspaces[wsPath]) {
+    touchWorkspace(wsPath, { name: "Local PDFs", source: "local", folderId: "local" });
+  }
+  await putCachedFile({ id, name: file.name, source: "local", driveId: null, folderId: state.workspaces[wsPath].folderId || "local", bytes, dirty: false });
+  openDocs.delete(id);
+  return openFile(id, { name: file.name, relPath: file.name, source: "local" });
+}
+
+// --- Google Drive Workspace Picker Modal -------------------------------------------------
+
+function openDriveWorkspaceModal() {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "ps-web-modal-backdrop";
+    const modal = document.createElement("div");
+    modal.className = "ps-web-modal";
+    backdrop.append(modal);
+    document.body.append(backdrop);
+
+    const close = (result = false) => {
+      backdrop.remove();
+      resolve(result);
+    };
+    backdrop.addEventListener("mousedown", (event) => {
+      if (event.target === backdrop) close(false);
+    });
+
+    const stack = [{ id: "root", name: "My Drive" }];
+
+    function renderSetup(errorMessage = "") {
+      modal.innerHTML = "";
+      const title = document.createElement("h2");
+      title.textContent = "Connect Google Drive";
+      const info = document.createElement("p");
+      info.textContent =
+        "Paste your Google Cloud OAuth Web Client ID to browse your course folders on iPad and sync PDFs directly with Google Drive (origin: " +
+        location.origin +
+        ").";
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "ps-web-input";
+      input.placeholder = "123456789-xxxx.apps.googleusercontent.com";
+      input.value = gdrive.getClientId();
+      const err = document.createElement("p");
+      err.style.color = "#ff453a";
+      err.textContent = errorMessage;
+
+      const actions = document.createElement("div");
+      actions.className = "ps-web-actions";
+      const localBtn = document.createElement("button");
+      localBtn.type = "button";
+      localBtn.className = "ps-web-btn";
+      localBtn.textContent = "Open Local PDF";
+      localBtn.onclick = async () => {
+        close(false);
+        await openLocalPdfDialog();
+      };
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "ps-web-btn";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.onclick = () => close(false);
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "ps-web-btn primary";
+      saveBtn.textContent = "Sign In & Browse";
+      saveBtn.onclick = async () => {
+        gdrive.setClientId(input.value);
+        if (!gdrive.getClientId()) {
+          err.textContent = "Please enter a valid OAuth Client ID.";
+          return;
+        }
+        try {
+          saveBtn.disabled = true;
+          saveBtn.textContent = "Connecting…";
+          await gdrive.signIn({ interactive: true });
+          await renderBrowser();
+        } catch (e) {
+          renderSetup(e?.message || String(e));
+        }
+      };
+      actions.append(localBtn, cancelBtn, saveBtn);
+      modal.append(title, info, input, ...(errorMessage ? [err] : []), actions);
+      input.focus();
+    }
+
+    async function renderBrowser() {
+      const current = stack[stack.length - 1];
+      modal.innerHTML = "";
+      const title = document.createElement("h2");
+      title.textContent = "Choose Course Folder";
+
+      const crumbs = document.createElement("div");
+      crumbs.className = "ps-web-breadcrumbs";
+      stack.forEach((node, idx) => {
+        if (idx > 0) crumbs.append(" / ");
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "ps-web-crumb";
+        btn.textContent = node.name;
+        btn.onclick = () => {
+          stack.splice(idx + 1);
+          void renderBrowser();
+        };
+        crumbs.append(btn);
+      });
+
+      const list = document.createElement("div");
+      list.className = "ps-web-folder-list";
+      list.textContent = "Loading folders…";
+
+      const actions = document.createElement("div");
+      actions.className = "ps-web-actions";
+      const cfgBtn = document.createElement("button");
+      cfgBtn.type = "button";
+      cfgBtn.className = "ps-web-btn";
+      cfgBtn.textContent = "OAuth Settings";
+      cfgBtn.onclick = () => renderSetup();
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "ps-web-btn";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.onclick = () => close(false);
+      const useBtn = document.createElement("button");
+      useBtn.type = "button";
+      useBtn.className = "ps-web-btn primary";
+      useBtn.textContent = `Add "${current.name}"`;
+      useBtn.onclick = async () => {
+        const wsPath = `gdrive:${current.id}`;
+        touchWorkspace(wsPath, { name: current.name, source: "gdrive", folderId: current.id });
+        close(true);
+        await switchWorkspace(wsPath);
+      };
+      actions.append(cfgBtn, cancelBtn, useBtn);
+
+      modal.append(title, crumbs, list, actions);
+
+      try {
+        const folders = await gdrive.listFolders(current.id, { interactive: true });
+        list.innerHTML = "";
+        if (!folders.length) {
+          const empty = document.createElement("p");
+          empty.style.padding = "12px";
+          empty.textContent = "No subfolders here. Tap Add above to use this folder.";
+          list.append(empty);
+        } else {
+          for (const folder of folders) {
+            const row = document.createElement("button");
+            row.type = "button";
+            row.className = "ps-web-folder-row";
+            row.textContent = `📁  ${folder.name}`;
+            row.onclick = () => {
+              stack.push({ id: folder.id, name: folder.name });
+              void renderBrowser();
+            };
+            list.append(row);
+          }
+        }
+      } catch (e) {
+        renderSetup(e?.message || String(e));
+      }
+    }
+
+    if (!gdrive.getClientId()) {
+      renderSetup();
+    } else if (!gdrive.isSignedIn()) {
+      renderSetup("Sign in to access your Google Drive folders.");
+    } else {
+      void renderBrowser();
+    }
+  });
+}
+
+// --- Viewer message router ---------------------------------------------------------------
+
+async function handleViewerMessage(msg) {
+  if (!msg || typeof msg !== "object") return;
+  switch (msg.type) {
+    case "ready": {
+      viewerReady = true;
+      emitShellAction("toolbar-hidden", { hidden: Boolean(state.toolbarHidden) });
+      const ws = getWorkspace(state.activeWorkspace);
+      if (ws?.activeFile) {
+        const ok = await loadFileIntoViewer(ws.activeFile);
+        if (!ok) sendEmptyState();
+      } else {
+        sendEmptyState();
+      }
+      void syncOfflineFiles();
+      break;
+    }
+    case "edit": {
+      if (!activeFile) return;
+      const doc = openDocs.get(activeFile);
+      if (!doc) return;
+      doc.commit(msg.label || "Edit", msg.annotations);
+      break;
+    }
+    case "form-edit": {
+      if (!activeFile) return;
+      const doc = openDocs.get(activeFile);
+      if (!doc) return;
+      const snap = await requestSnapshot(false);
+      if (snap?.formData) {
+        doc.commit("Fill Form Field", undefined, snap.formData);
+      }
+      break;
+    }
+    case "page": {
+      const target = msg.filePath || activeFile;
+      if (target && target === activeFile && state.activeWorkspace) {
+        updateFileView(state.activeWorkspace, target, { page: msg.page });
+      }
+      break;
+    }
+    case "view-state": {
+      const target = msg.filePath || activeFile;
+      if (target && target === activeFile && state.activeWorkspace) {
+        updateFileView(state.activeWorkspace, target, {
+          page: msg.page,
+          scale: msg.scale,
+          left: msg.left,
+          top: msg.top,
+        });
+      }
+      break;
+    }
+    case "preferences": {
+      state.preferences = msg.preferences && typeof msg.preferences === "object" ? msg.preferences : {};
+      saveState();
+      break;
+    }
+    case "snapshot": {
+      const resolver = pendingSnapshots.get(msg.requestId);
+      if (resolver) {
+        pendingSnapshots.delete(msg.requestId);
+        resolver(msg.snapshot);
+      }
+      break;
+    }
+    case "command": {
+      if (msg.command === "workbench.action.files.save") {
+        await saveActiveFile();
+      } else if (msg.command === "undo") {
+        performUndoRedo(false);
+      } else if (msg.command === "redo") {
+        performUndoRedo(true);
+      } else if (msg.command === "pdf-editor.print") {
+        window.print();
+      }
+      break;
+    }
+    case "save-image": {
+      if (msg.data) {
+        const blob = new Blob([msg.data], { type: "image/png" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = msg.name || "export.png";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      break;
+    }
+    case "open": {
+      if (typeof msg.url === "string" && /^https?:\/\//i.test(msg.url)) {
+        window.open(msg.url, "_blank", "noopener");
+      }
+      break;
+    }
+    case "error": {
+      if (msg.message) toast(msg.message, "error");
+      break;
+    }
+  }
+}
+
+// --- Synchronously expose VS Code & PDF Studio bridges BEFORE viewer modules load --------
+
+const vsCodeApi = {
+  postMessage: (msg) => void handleViewerMessage(msg),
+  getState: () => undefined,
+  setState: () => {},
+};
+
+globalThis.acquireVsCodeApi = () => vsCodeApi;
+
+globalThis.pdfStudio = {
+  invoke: async (channel, ...args) => {
+    switch (channel) {
+      case "shell:get-state":
+        return getShellState();
+      case "shell:open-workspace-dialog":
+        return openDriveWorkspaceModal();
+      case "shell:open-file-dialog":
+        return openLocalPdfDialog();
+      case "shell:switch-workspace":
+        return switchWorkspace(args[0]);
+      case "shell:remove-workspace":
+        removeWorkspace(args[0]);
+        return getShellState();
+      case "shell:list-pdfs": {
+        const ws = getWorkspace(state.activeWorkspace);
+        if (!ws) return [];
+        if (ws.source === "gdrive" && ws.folderId && navigator.onLine && gdrive.getClientId()) {
+          try {
+            return await gdrive.listPdfsRecursive(ws.folderId);
+          } catch {
+            // Fall through to offline cache list
+          }
+        }
+        const cached = await listCachedFilesInFolder(ws.folderId || "local");
+        return cached.map((item) => ({ path: item.id, name: item.name, relPath: item.name }));
+      }
+      case "shell:open-file":
+        return openFile(args[0]);
+      case "shell:cycle-file":
+        return cycleOpenFile(args[0]);
+      case "shell:close-file":
+        return activeFile ? closeSpecificFile(activeFile) : false;
+      case "shell:close-specific-file":
+        return closeSpecificFile(args[0]);
+      case "shell:save-active":
+        return saveActiveFile();
+      case "shell:export-active":
+        return exportActivePdf();
+      case "shell:toggle-toolbar":
+        state.toolbarHidden = !state.toolbarHidden;
+        saveState();
+        emitShellAction("toolbar-hidden", { hidden: state.toolbarHidden });
+        return state.toolbarHidden;
+      case "shell:pick-image-file": {
+        const file = await pickLocalFile("image/*");
+        if (!file) return null;
+        const url = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(file);
+        });
+        return { url, mime: file.type || "image/png" };
+      }
+      case "shell:read-clipboard-image": {
+        try {
+          if (!navigator.clipboard?.read) return null;
+          const items = await navigator.clipboard.read();
+          for (const item of items) {
+            const imgType = item.types.find((t) => t.startsWith("image/"));
+            if (imgType) {
+              const blob = await item.getType(imgType);
+              const url = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => reject(reader.error);
+                reader.readAsDataURL(blob);
+              });
+              return { url, mime: imgType };
+            }
+          }
+        } catch {
+          // Clipboard read unsupported or denied
+        }
+        return null;
+      }
+      default:
+        return null;
+    }
+  },
+  send: (channel, ...args) => {
+    if (channel === "viewer-message") {
+      void handleViewerMessage(args[0]);
+    }
+  },
+  on: (channel, callback) => {
+    if (channel !== "shell-action") return () => {};
+    shellListeners.add(callback);
+    for (const [action, payload] of stickyShellActions) {
+      callback({ action, payload });
+    }
+    return () => shellListeners.delete(callback);
+  },
+};
+
+window.addEventListener("online", () => {
+  emitSyncState();
+  void syncOfflineFiles();
+});
+window.addEventListener("offline", () => emitSyncState());
+
+// Register service worker for offline shell caching.
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => undefined);
+  });
+}

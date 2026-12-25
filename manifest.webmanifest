@@ -1,0 +1,18 @@
+{
+  "name": "PDF Studio",
+  "short_name": "PDF Studio",
+  "description": "Minimalist PDF Viewer & Editor with Apple Pencil and Google Drive sync",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1c1c1e",
+  "theme_color": "#1c1c1e",
+  "icons": [
+    {
+      "src": "./resources/media/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

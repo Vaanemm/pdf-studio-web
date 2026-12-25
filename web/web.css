@@ -1,0 +1,142 @@
+/* Web/iPad PWA modals (Google Drive folder picker & setup) */
+
+.ps-web-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10050;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.ps-web-modal {
+  width: min(500px, 100%);
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  border-radius: 14px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  background: light-dark(rgba(255, 255, 255, 0.98), rgba(32, 32, 36, 0.98));
+  color: light-dark(#1a1a1d, #f2f2f7);
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.14));
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.42);
+}
+
+.ps-web-modal h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.ps-web-modal p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: light-dark(rgba(0, 0, 0, 0.65), rgba(255, 255, 255, 0.68));
+}
+
+.ps-web-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.18), rgba(255, 255, 255, 0.2));
+  background: light-dark(#fff, #1f1f22);
+  color: inherit;
+  font: 13px ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.ps-web-breadcrumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 12px;
+  color: light-dark(rgba(0, 0, 0, 0.55), rgba(255, 255, 255, 0.6));
+}
+
+.ps-web-crumb {
+  border: none;
+  background: transparent;
+  color: light-dark(#0066ff, #4da3ff);
+  font: inherit;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.ps-web-crumb:hover {
+  background: light-dark(rgba(0, 102, 255, 0.1), rgba(77, 163, 255, 0.16));
+}
+
+.ps-web-folder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  max-height: 300px;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.1));
+}
+
+.ps-web-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ps-web-folder-row:hover {
+  background: light-dark(rgba(0, 102, 255, 0.1), rgba(77, 163, 255, 0.16));
+}
+
+.ps-web-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ps-web-btn {
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.18));
+  background: light-dark(#f5f5f7, #2c2c2e);
+  color: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ps-web-btn.primary {
+  border-color: transparent;
+  background: light-dark(#0066ff, #0a84ff);
+  color: #fff;
+}
+
+.ps-web-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Keep iPad viewer clear of safe areas when installed as standalone PWA */
+@supports (padding: env(safe-area-inset-top)) {
+  .toolbar {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+}

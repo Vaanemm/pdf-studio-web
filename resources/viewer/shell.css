@@ -1,0 +1,389 @@
+/* Minimalist shell styling for standalone PDF Studio */
+
+/* Isolate per-page layout/style recalculations for smoother scrolling */
+.pdfViewer .page {
+  contain: layout style;
+}
+
+/* Allow dragging the window via empty toolbar space, keeping buttons clickable */
+#toolbarContainer {
+  -webkit-app-region: drag;
+  padding-left: 72px;
+  box-sizing: border-box;
+}
+
+#toolbarContainer button,
+#toolbarContainer input,
+#toolbarContainer select,
+#toolbarContainer .dropdownToolbarButton,
+#toolbarContainer .pdf-split,
+#toolbarContainer .toolbarField {
+  -webkit-app-region: no-drag;
+}
+
+/* Distraction-free reading mode (Cmd+B toggles this) */
+body.pdf-studio-minimal .toolbar {
+  display: none !important;
+}
+
+body.pdf-studio-minimal #viewerContainer {
+  top: 0 !important;
+}
+
+body.pdf-studio-minimal #sidebarContainer {
+  top: 0 !important;
+}
+
+/* Hide VS Code Copilot UI (not applicable in standalone app) */
+.pdf-copilot,
+.pdf-quickbar button[aria-label="Ask Copilot"],
+.pdf-menu-item[aria-label="Ask Copilot"] {
+  display: none !important;
+}
+
+/* Thin invisible drag strip at very top when toolbar is hidden */
+.ps-drag-strip {
+  display: none;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 28px;
+  z-index: 900;
+  -webkit-app-region: drag;
+}
+
+body.pdf-studio-minimal .ps-drag-strip {
+  display: block;
+}
+
+/* Subtle bottom-right toast HUD */
+.ps-toast {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 10000;
+  padding: 7px 14px;
+  border-radius: 8px;
+  font: 12px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  background: light-dark(rgba(30, 30, 32, 0.9), rgba(240, 240, 244, 0.92));
+  color: light-dark(#ffffff, #18181b);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  opacity: 0;
+  transform: translateY(6px);
+  pointer-events: none;
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.ps-toast.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.ps-toast.error {
+  background: rgba(217, 45, 32, 0.94);
+  color: #ffffff;
+}
+
+/* Command palette / quick switcher */
+.ps-palette-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 14vh;
+  background: rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.ps-palette {
+  width: min(560px, 90vw);
+  max-height: 62vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  background: light-dark(rgba(255, 255, 255, 0.96), rgba(34, 34, 38, 0.96));
+  color: light-dark(#1a1a1d, #f2f2f7);
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.12));
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.42);
+}
+
+.ps-palette-header {
+  padding: 12px 14px;
+  border-bottom: 1px solid light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.09));
+}
+
+.ps-input {
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.ps-input::placeholder {
+  color: light-dark(rgba(0, 0, 0, 0.4), rgba(255, 255, 255, 0.4));
+}
+
+.ps-list {
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.ps-section-label {
+  padding: 6px 10px 3px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: light-dark(rgba(0, 0, 0, 0.45), rgba(255, 255, 255, 0.42));
+}
+
+.ps-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font-size: 13px;
+  box-sizing: border-box;
+}
+
+.ps-item.active,
+.ps-item:hover {
+  background: light-dark(rgba(0, 102, 255, 0.12), rgba(100, 160, 255, 0.22));
+}
+
+.ps-item-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.ps-item-title {
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-item-sub {
+  font-size: 11px;
+  color: light-dark(rgba(0, 0, 0, 0.5), rgba(255, 255, 255, 0.48));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-item-meta {
+  font-size: 11px;
+  color: light-dark(rgba(0, 0, 0, 0.48), rgba(255, 255, 255, 0.48));
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ps-dirty-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #ff9f0a;
+  vertical-align: middle;
+}
+
+.ps-empty-list {
+  padding: 20px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: light-dark(rgba(0, 0, 0, 0.48), rgba(255, 255, 255, 0.48));
+}
+
+.ps-palette-footer {
+  display: flex;
+  gap: 14px;
+  padding: 7px 14px;
+  font-size: 11px;
+  color: light-dark(rgba(0, 0, 0, 0.45), rgba(255, 255, 255, 0.42));
+  border-top: 1px solid light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.09));
+}
+
+.ps-kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.1));
+}
+
+/* Clean empty welcome screen when no PDF is open */
+.ps-empty-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 850;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  background: light-dark(#f5f5f7, #1c1c1e);
+  color: light-dark(#1d1d1f, #f5f5f7);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  -webkit-app-region: drag;
+}
+
+.ps-empty-screen h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.ps-empty-subtitle {
+  margin: 0;
+  font-size: 13px;
+  color: light-dark(rgba(0, 0, 0, 0.55), rgba(255, 255, 255, 0.55));
+}
+
+.ps-empty-actions {
+  display: flex;
+  gap: 10px;
+  -webkit-app-region: no-drag;
+}
+
+.ps-empty-btn {
+  padding: 8px 16px;
+  border-radius: 8px;
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.16));
+  background: light-dark(#ffffff, #2c2c2e);
+  color: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ps-empty-btn:hover {
+  background: light-dark(#f0f0f3, #3a3a3c);
+}
+
+.ps-shortcuts-grid {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 6px 20px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: light-dark(rgba(0, 0, 0, 0.55), rgba(255, 255, 255, 0.55));
+}
+
+/* VS Code-style Ctrl+Tab hold-to-preview open PDF switcher */
+.ps-tab-switcher {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10001;
+  width: min(440px, 88vw);
+  max-height: 56vh;
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: 10px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  background: light-dark(rgba(250, 250, 252, 0.96), rgba(32, 32, 36, 0.96));
+  color: light-dark(#1d1d1f, #f2f2f7);
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.14));
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.ps-tab-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px 6px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.ps-tab-row:hover {
+  background: light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.08));
+}
+
+.ps-tab-row.active {
+  background: light-dark(#0066ff, #0a84ff);
+  color: #ffffff;
+}
+
+.ps-tab-icon {
+  flex-shrink: 0;
+  font-size: 11px;
+  opacity: 0.78;
+}
+
+.ps-tab-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+
+.ps-tab-page {
+  flex-shrink: 0;
+  font-size: 11px;
+  opacity: 0.68;
+}
+
+.ps-tab-row.active .ps-tab-page {
+  opacity: 0.88;
+}
+
+.ps-tab-close {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0.65;
+  cursor: pointer;
+  padding: 0;
+}
+
+.ps-tab-close:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.ps-tab-row:not(.active) .ps-tab-close:hover {
+  background: light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.14));
+}
