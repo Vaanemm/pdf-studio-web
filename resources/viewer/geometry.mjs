@@ -252,3 +252,145 @@ export function stackColumns(paragraphs, capacity) {
   }
   return columns;
 }
+
+// --- Ink stroke smoothing ---------------------------------------------------------------
+
+/** True when a stroke bends sharply at `p1` (> ~81° turn) or has a degenerate segment. */
+function isSharpCorner(p0, p1, p2) {
+  const ax = p1[0] - p0[0];
+  const ay = p1[1] - p0[1];
+  const bx = p2[0] - p1[0];
+  const by = p2[1] - p1[1];
+  const la = Math.hypot(ax, ay);
+  const lb = Math.hypot(bx, by);
+  if (la < 1e-4 || lb < 1e-4) {
+    return true;
+  }
+  return (ax * bx + ay * by) / (la * lb) < 0.15;
+}
+
+/** Ramer-Douglas-Peucker simplification preserving first and last points of `pts`. */
+function rdpSimplify(pts, epsilon) {
+  if (pts.length <= 2) {
+    return pts;
+  }
+  const [ax, ay] = pts[0];
+  const [bx, by] = pts[pts.length - 1];
+  let maxDist = -1;
+  let maxIdx = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const d = segmentDistance(pts[i][0], pts[i][1], ax, ay, bx, by);
+    if (d > maxDist) {
+      maxDist = d;
+      maxIdx = i;
+    }
+  }
+  if (maxDist > epsilon) {
+    const left = rdpSimplify(pts.slice(0, maxIdx + 1), epsilon);
+    const right = rdpSimplify(pts.slice(maxIdx), epsilon);
+    return [...left.slice(0, -1), ...right];
+  }
+  return [pts[0], pts[pts.length - 1]];
+}
+
+/**
+ * Corner-preserving smoothing for flat `[x0, y0, x1, y1, ...]` ink strokes in PDF points:
+ * 3-tap denoise, Chaikin subdivision on smooth runs, then light RDP simplification.
+ */
+export function smoothInkStroke(flatPoints) {
+  if (!flatPoints || flatPoints.length < 6) {
+    return (flatPoints ?? []).map(roundPt);
+  }
+  const pts = [];
+  for (let i = 0; i + 1 < flatPoints.length; i += 2) {
+    const p = [flatPoints[i], flatPoints[i + 1]];
+    const prev = pts.at(-1);
+    if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) >= 1e-4) {
+      pts.push(p);
+    }
+  }
+  if (pts.length < 3) {
+    return pts.flatMap(([x, y]) => [roundPt(x), roundPt(y)]);
+  }
+
+  const sharpIndices = [0];
+  const sharpSet = new Set([0, pts.length - 1]);
+  for (let i = 1; i < pts.length - 1; i++) {
+    if (isSharpCorner(pts[i - 1], pts[i], pts[i + 1])) {
+      sharpIndices.push(i);
+      sharpSet.add(i);
+    }
+  }
+  sharpIndices.push(pts.length - 1);
+
+  // Pass 1: 3-tap denoise on interior non-sharp points.
+  const denoised = pts.map((p, i) => {
+    if (sharpSet.has(i)) {
+      return p;
+    }
+    const prev = pts[i - 1];
+    const next = pts[i + 1];
+    return [0.25 * prev[0] + 0.5 * p[0] + 0.25 * next[0], 0.25 * prev[1] + 0.5 * p[1] + 0.25 * next[1]];
+  });
+
+  // Pass 2 & 3: Chaikin subdivision + light RDP per smooth run between sharp corners.
+  const out = [];
+  for (let r = 0; r < sharpIndices.length - 1; r++) {
+    const run = denoised.slice(sharpIndices[r], sharpIndices[r + 1] + 1);
+    let processed = run;
+    if (run.length >= 3) {
+      const subdivided = [run[0]];
+      for (let i = 0; i < run.length - 1; i++) {
+        const a = run[i];
+        const b = run[i + 1];
+        if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 1.2) {
+          subdivided.push([0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]]);
+          subdivided.push([0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]]);
+        } else {
+          subdivided.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+        }
+      }
+      subdivided.push(run[run.length - 1]);
+      processed = rdpSimplify(subdivided, 0.12);
+    }
+    if (r === 0) {
+      out.push(...processed);
+    } else {
+      out.push(...processed.slice(1));
+    }
+  }
+  return out.flatMap(([x, y]) => [roundPt(x), roundPt(y)]);
+}
+
+/** SVG path `d` for viewport points `[[x, y], ...]` using smooth quadratic midpoints except at sharp corners. */
+export function inkSvgPath(pts) {
+  if (!pts.length) {
+    return "";
+  }
+  if (pts.length === 1) {
+    return `M${pts[0][0]} ${pts[0][1]} L${pts[0][0]} ${pts[0][1]}`;
+  }
+  if (pts.length === 2) {
+    return `M${pts[0][0]} ${pts[0][1]} L${pts[1][0]} ${pts[1][1]}`;
+  }
+  const parts = [`M${pts[0][0]} ${pts[0][1]}`];
+  let prevSharp = true;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1];
+    const curr = pts[i];
+    const next = pts[i + 1];
+    if (isSharpCorner(prev, curr, next)) {
+      parts.push(`L${curr[0]} ${curr[1]}`);
+      prevSharp = true;
+    } else {
+      if (prevSharp) {
+        parts.push(`L${(prev[0] + curr[0]) / 2} ${(prev[1] + curr[1]) / 2}`);
+      }
+      parts.push(`Q${curr[0]} ${curr[1]} ${(curr[0] + next[0]) / 2} ${(curr[1] + next[1]) / 2}`);
+      prevSharp = false;
+    }
+  }
+  const last = pts[pts.length - 1];
+  parts.push(`L${last[0]} ${last[1]}`);
+  return parts.join(" ");
+}

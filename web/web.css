@@ -390,3 +390,56 @@
   background: light-dark(rgba(0, 102, 255, 0.08), rgba(10, 132, 255, 0.18));
   font-size: 12px;
 }
+
+.ps-hub-offline-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.1));
+  background: light-dark(rgba(0, 0, 0, 0.03), rgba(255, 255, 255, 0.05));
+  font-size: 12px;
+}
+
+.ps-hub-offline-bar[hidden] {
+  display: none;
+}
+
+.ps-hub-offline-info {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: light-dark(rgba(0, 0, 0, 0.72), rgba(255, 255, 255, 0.78));
+}
+
+.ps-hub-mini-btn.offline-ready {
+  border-color: light-dark(rgba(40, 167, 69, 0.35), rgba(48, 209, 88, 0.35));
+  color: light-dark(#1a7f37, #30d158);
+}
+
+.ps-hub-badge-offline,
+.ps-hub-badge-dirty {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ps-hub-badge-offline {
+  background: light-dark(rgba(40, 167, 69, 0.12), rgba(48, 209, 88, 0.18));
+  color: light-dark(#1a7f37, #30d158);
+}
+
+.ps-hub-badge-dirty {
+  background: light-dark(rgba(255, 149, 0, 0.14), rgba(255, 159, 10, 0.22));
+  color: light-dark(#c25e00, #ffb340);
+}
+
+.ps-hub-row.uncached {
+  opacity: 0.52;
+}

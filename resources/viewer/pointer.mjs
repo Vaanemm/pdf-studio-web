@@ -6,7 +6,7 @@ import * as model from "./annotations.mjs";
 import { cardId, closeCard, hidePeek, openCard, queuePeek } from "./card.mjs";
 import { hasSelection, hideObjectBar, hideSelectionBar, markSelection, openThreadMenu, selectionMenu, showObjectBar, showSelectionBar, snapshotSelection, startNote } from "./commands.mjs";
 import { hostCommand, isTextInput, nameOf, pdfViewer } from "./core.mjs";
-import { bbox, fitBox, inQuads, markStrokes, moveBy, outlinePoints, polylineDistance, roundPt } from "./geometry.mjs";
+import { bbox, fitBox, inQuads, markStrokes, moveBy, outlinePoints, polylineDistance, roundPt, smoothInkStroke } from "./geometry.mjs";
 import { askSignature, commitTextBox, editTextBox, insertPicture, newTextBox, pictureAt, signatureAt, storedSignature } from "./insert.mjs";
 import { canMove, hitTest, pageAt, pageNear, preview, setHovered, toPdfPoint, topmostAt } from "./layers.mjs";
 import { activePencilTool, notifyPenSeen, previousWritingTool, setLastPencilTool } from "./pencil.mjs";
@@ -56,7 +56,7 @@ export function setupPointer() {
   const hasStylusTouch = (event) =>
     [...(event.changedTouches ?? []), ...(event.touches ?? [])].some((t) => t.touchType === "stylus");
   const blockStylusScroll = (event) => {
-    if (hasStylusTouch(event) && !event.target?.closest?.(".pdf-textbox-editor, .pdf-pencil-bar, .pdf-pencil-width-pop")) {
+    if (hasStylusTouch(event) && !event.target?.closest?.(".pdf-textbox-editor, .pdf-pencil-bar, .pdf-pencil-width-pop, .pdf-pencil-image-pop")) {
       event.preventDefault();
     }
   };
@@ -117,8 +117,19 @@ const coalescedOf = (event) => {
   return list?.length ? list : [event];
 };
 
-/** Add a point to an ink stroke, dropping tiny jitter (< 0.4 pt). */
-function appendInkPoint(points, x, y) {
+/** Add a point to an ink stroke, dropping tiny jitter (with velocity-adaptive EMA when `smooth` is true). */
+function appendInkPoint(points, x, y, { smooth = false } = {}) {
+  if (smooth && points.length >= 2) {
+    const px = points[points.length - 2];
+    const py = points[points.length - 1];
+    const d = Math.hypot(x - px, y - py);
+    if (d < 0.65) {
+      return;
+    }
+    const alpha = Math.min(0.88, Math.max(0.45, d / 6));
+    points.push(roundPt(px + alpha * (x - px)), roundPt(py + alpha * (y - py)));
+    return;
+  }
   const rx = roundPt(x);
   const ry = roundPt(y);
   if (points.length >= 2) {
@@ -335,9 +346,10 @@ function onPointerMove(event) {
   }
   if (gesture.kind === "draw" && (gesture.tool === "ink" || gesture.tool === "freehand-highlight")) {
     let lastPoint;
+    const smooth = Boolean(gesture.isPen || globalThis.__PDF_STUDIO_WEB__);
     for (const sample of coalescedOf(event)) {
       lastPoint = toPdfPoint(gesture.page, sample.clientX, sample.clientY);
-      appendInkPoint(gesture.points, lastPoint.x, lastPoint.y);
+      appendInkPoint(gesture.points, lastPoint.x, lastPoint.y, { smooth });
     }
     if (lastPoint) {
       model.setDraft([shapeDraft(gesture, lastPoint, event.shiftKey, { skipAppend: true })]);
@@ -371,24 +383,27 @@ function dragBox(g, point, square) {
 }
 
 /** The drawing in progress as a draft annotation; each call adds `point` to a pen stroke, and `constrain` (Shift) snaps lines to 45° steps. */
-function shapeDraft(g, point, constrain, { skipAppend = false } = {}) {
+function shapeDraft(g, point, constrain, { skipAppend = false, finalSmooth = false } = {}) {
+  const smooth = Boolean(g.isPen || globalThis.__PDF_STUDIO_WEB__);
   if (g.tool === "freehand-highlight") {
     if (!skipAppend) {
-      appendInkPoint(g.points, point.x, point.y);
+      appendInkPoint(g.points, point.x, point.y, { smooth });
     }
+    const pts = finalSmooth ? smoothInkStroke(g.points) : [...g.points];
     const base = {
       ...model.create({ ...fieldsFor("ink"), page: g.page, color: fieldsFor("highlight").color, width: 14, opacity: 0.42, subject: "Highlight" }),
       id: "pdf-drawing-draft",
     };
-    return { ...base, ink: [[...g.points]], rect: bbox(g.points) };
+    return { ...base, ink: [pts], rect: bbox(pts) };
   }
   const fields = fieldsFor(g.tool);
   const base = { ...model.create({ ...fields, page: g.page, ...(g.tool === "ink" && { opacity: 1 }) }), id: "pdf-drawing-draft" };
   if (g.tool === "ink") {
     if (!skipAppend) {
-      appendInkPoint(g.points, point.x, point.y);
+      appendInkPoint(g.points, point.x, point.y, { smooth });
     }
-    return { ...base, ink: [[...g.points]], rect: bbox(g.points) };
+    const pts = finalSmooth ? smoothInkStroke(g.points) : [...g.points];
+    return { ...base, ink: [pts], rect: bbox(pts) };
   }
   if (fields.kind === "line") {
     let { x, y } = point;
@@ -505,7 +520,16 @@ function onPointerUp(event) {
 }
 
 function commitDrawing(g, point, constrain) {
-  const draft = g.dragging ? shapeDraft(g, point, constrain) : undefined;
+  let draft;
+  if (g.dragging) {
+    if ((g.tool === "ink" || g.tool === "freehand-highlight") && (g.isPen || globalThis.__PDF_STUDIO_WEB__)) {
+      // Snap the exact release point so the stroke finishes under the pen tip without EMA lag.
+      appendInkPoint(g.points, point.x, point.y, { smooth: false });
+      draft = shapeDraft(g, point, constrain, { skipAppend: true, finalSmooth: true });
+    } else {
+      draft = shapeDraft(g, point, constrain);
+    }
+  }
   model.setDraft([]);
   if (!draft) {
     return;

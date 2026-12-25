@@ -89,3 +89,38 @@ export async function listCachedFilesInFolder(folderId) {
   const all = (await runTx("files", "readonly", (store) => store.getAll())) ?? [];
   return all.filter((item) => item.folderId === folderId);
 }
+
+/** Return lightweight metadata for all cached files without copying PDF byte buffers. */
+export async function listCachedFileMeta() {
+  return openDb().then(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const items = [];
+        const tx = db.transaction("files", "readonly");
+        const store = tx.objectStore("files");
+        const req = store.openCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor) return;
+          const v = cursor.value;
+          items.push({
+            id: v.id,
+            name: v.name,
+            relPath: v.relPath ?? v.name,
+            source: v.source,
+            driveId: v.driveId ?? null,
+            folderId: v.folderId ?? null,
+            dirty: Boolean(v.dirty),
+            modifiedTime: v.modifiedTime ?? null,
+            updatedAt: v.updatedAt ?? null,
+            size: v.bytes?.byteLength ?? 0,
+          });
+          cursor.continue();
+        };
+        req.onerror = () => reject(req.error);
+        tx.oncomplete = () => resolve(items);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
+      }),
+  );
+}

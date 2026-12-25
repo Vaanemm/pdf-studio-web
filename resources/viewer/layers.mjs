@@ -6,7 +6,7 @@
  */
 import * as model from "./annotations.mjs";
 import { ICON, badgeHtml, config, h, iconNode, isClosed, noteSvg, pdfViewer, rgbToHex } from "./core.mjs";
-import { bbox, contains, fromFrac, inQuads, inflate, outlinePoints, polylineDistance, roundedQuad, segmentDistance, stackColumns, toFrac } from "./geometry.mjs";
+import { bbox, contains, fromFrac, inQuads, inflate, inkSvgPath, outlinePoints, polylineDistance, roundedQuad, segmentDistance, stackColumns, toFrac } from "./geometry.mjs";
 import { richNodes } from "./richtext.mjs";
 
 /** Sticky-note icon size, in PDF points. */
@@ -148,10 +148,14 @@ function drawInk(a, viewport) {
   const d = (a.ink ?? [])
     .filter((stroke) => stroke.length >= 2)
     .map((stroke) => {
-      const points = [];
+      const pts = [];
       for (let i = 0; i + 1 < stroke.length; i += 2) {
-        points.push(toView(viewport, stroke[i], stroke[i + 1]).join(" "));
+        pts.push(toView(viewport, stroke[i], stroke[i + 1]));
       }
+      if (globalThis.__PDF_STUDIO_WEB__) {
+        return inkSvgPath(pts);
+      }
+      const points = pts.map((p) => p.join(" "));
       // A one-point stroke gets a zero-length segment so its round cap shows as a dot.
       return `M${points[0]} ${(points.length > 1 ? points.slice(1) : points).map((p) => `L${p}`).join(" ")}`;
     })

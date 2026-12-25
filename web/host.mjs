@@ -8,9 +8,12 @@ import * as gdrive from "./gdrive.mjs";
 import {
   deleteCachedFile,
   getCachedFile,
+  getMeta,
+  listCachedFileMeta,
   listCachedFilesInFolder,
   listDirtyFiles,
   putCachedFile,
+  setMeta,
 } from "./storage.mjs";
 
 let pdfEnginePromise = null;
@@ -225,9 +228,11 @@ class BrowserPdfDoc {
   constructor(id, meta, baseBytes, parsed) {
     this.id = id;
     this.name = meta.name || "document.pdf";
+    this.relPath = meta.relPath || this.name;
     this.source = meta.source || "local";
     this.driveId = meta.driveId || null;
     this.folderId = meta.folderId || null;
+    this.modifiedTime = meta.modifiedTime ?? null;
     this.baseBytes = baseBytes instanceof Uint8Array ? baseBytes : new Uint8Array(baseBytes);
     this.viewBytes = parsed.viewBytes;
     this.readOnly = parsed.readOnly;
@@ -419,7 +424,19 @@ async function fetchOrLoadDoc(filePath, meta = {}) {
     // Prefer dirty offline edits so we never clobber unsynced work.
     if (cached?.dirty) {
       const bytes = new Uint8Array(cached.bytes);
-      const doc = new BrowserPdfDoc(filePath, { name: cached.name, source: "gdrive", driveId, folderId: cached.folderId }, bytes, await parsePdf(bytes));
+      const doc = new BrowserPdfDoc(
+        filePath,
+        {
+          name: cached.name,
+          relPath: cached.relPath || mergedMeta.relPath || cached.name,
+          source: "gdrive",
+          driveId,
+          folderId: cached.folderId,
+          modifiedTime: cached.modifiedTime ?? mergedMeta.modifiedTime ?? null,
+        },
+        bytes,
+        await parsePdf(bytes),
+      );
       doc.dirty = true;
       openDocs.set(filePath, doc);
       return doc;
@@ -429,9 +446,11 @@ async function fetchOrLoadDoc(filePath, meta = {}) {
         toast("Downloading from Google Drive…");
         const bytes = await gdrive.downloadFile(driveId);
         const name = mergedMeta.name || cached?.name || "document.pdf";
+        const relPath = mergedMeta.relPath || cached?.relPath || name;
         const folderId = mergedMeta.folderId || cached?.folderId || ws?.folderId || null;
-        await putCachedFile({ id: filePath, name, source: "gdrive", driveId, folderId, bytes, dirty: false });
-        const doc = new BrowserPdfDoc(filePath, { name, source: "gdrive", driveId, folderId }, bytes, await parsePdf(bytes));
+        const modifiedTime = mergedMeta.modifiedTime || cached?.modifiedTime || null;
+        await putCachedFile({ id: filePath, name, relPath, source: "gdrive", driveId, folderId, modifiedTime, bytes, dirty: false });
+        const doc = new BrowserPdfDoc(filePath, { name, relPath, source: "gdrive", driveId, folderId, modifiedTime }, bytes, await parsePdf(bytes));
         openDocs.set(filePath, doc);
         return doc;
       } catch (err) {
@@ -443,7 +462,19 @@ async function fetchOrLoadDoc(filePath, meta = {}) {
     }
     if (cached?.bytes) {
       const bytes = new Uint8Array(cached.bytes);
-      const doc = new BrowserPdfDoc(filePath, { name: cached.name, source: "gdrive", driveId, folderId: cached.folderId }, bytes, await parsePdf(bytes));
+      const doc = new BrowserPdfDoc(
+        filePath,
+        {
+          name: cached.name,
+          relPath: cached.relPath || mergedMeta.relPath || cached.name,
+          source: "gdrive",
+          driveId,
+          folderId: cached.folderId,
+          modifiedTime: cached.modifiedTime ?? mergedMeta.modifiedTime ?? null,
+        },
+        bytes,
+        await parsePdf(bytes),
+      );
       openDocs.set(filePath, doc);
       return doc;
     }
@@ -510,9 +541,11 @@ async function saveActiveFile() {
       await putCachedFile({
         id: doc.id,
         name: doc.name,
+        relPath: doc.relPath || doc.name,
         source: doc.source,
         driveId: doc.driveId,
         folderId: doc.folderId,
+        modifiedTime: doc.modifiedTime ?? null,
         bytes: outBytes,
         dirty: doc.source === "gdrive",
       });
@@ -528,9 +561,11 @@ async function saveActiveFile() {
           await putCachedFile({
             id: doc.id,
             name: doc.name,
+            relPath: doc.relPath || doc.name,
             source: "gdrive",
             driveId: doc.driveId,
             folderId: doc.folderId,
+            modifiedTime: doc.modifiedTime ?? null,
             bytes: outBytes,
             dirty: false,
           });
@@ -918,6 +953,90 @@ function openDriveWorkspaceModal() {
 // --- Unified iPad Workspaces & Files Hub Modal -------------------------------------------
 
 let activeHubBackdrop = null;
+let activeOfflineJob = null;
+
+async function downloadWorkspaceOffline(ws, pdfs, { onProgress, isCancelled }) {
+  if (!navigator.onLine) {
+    toast("Connect to Wi-Fi to download files for offline use", "error");
+    return { ok: false, downloaded: 0, skipped: 0, failed: 0, authFailed: false };
+  }
+  if (!gdrive.isSignedIn()) {
+    await gdrive.signIn({ interactive: true });
+  }
+  const cachedList = await listCachedFileMeta();
+  const cachedById = new Map(cachedList.map((item) => [item.id, item]));
+  const toDownload = [];
+  let skipped = 0;
+
+  for (const pdf of pdfs) {
+    const cached = cachedById.get(pdf.path);
+    if (cached?.dirty) {
+      skipped++;
+      continue;
+    }
+    if (cached && (!pdf.modifiedTime || !cached.modifiedTime || cached.modifiedTime === pdf.modifiedTime)) {
+      skipped++;
+      continue;
+    }
+    toDownload.push(pdf);
+  }
+
+  const total = pdfs.length;
+  let done = skipped;
+  let downloaded = 0;
+  let failed = 0;
+  let authFailed = false;
+  let cursor = 0;
+
+  onProgress?.({ done, total, downloaded, skipped, failed, cachedItem: null });
+
+  const workers = Array.from({ length: Math.min(3, toDownload.length) }, async () => {
+    while (!authFailed && !isCancelled?.()) {
+      const idx = cursor++;
+      if (idx >= toDownload.length) break;
+      const pdf = toDownload[idx];
+      let cachedItem = null;
+      try {
+        const bytes = await gdrive.downloadFile(pdf.id, { interactive: false });
+        const record = {
+          id: pdf.path,
+          name: pdf.name,
+          relPath: pdf.relPath || pdf.name,
+          source: "gdrive",
+          driveId: pdf.id,
+          folderId: ws.folderId,
+          modifiedTime: pdf.modifiedTime ?? null,
+          bytes,
+          dirty: false,
+        };
+        await putCachedFile(record);
+        downloaded++;
+        cachedItem = {
+          id: pdf.path,
+          name: pdf.name,
+          relPath: record.relPath,
+          source: "gdrive",
+          driveId: pdf.id,
+          folderId: ws.folderId,
+          dirty: false,
+          modifiedTime: record.modifiedTime,
+          size: bytes.byteLength,
+        };
+      } catch (err) {
+        if (err?.message === "AUTH_REQUIRED") {
+          authFailed = true;
+          break;
+        }
+        failed++;
+      }
+      done++;
+      onProgress?.({ done, total, downloaded, skipped, failed, cachedItem });
+    }
+  });
+
+  await Promise.all(workers);
+  return { ok: !authFailed, downloaded, skipped, failed, authFailed, cancelled: Boolean(isCancelled?.()) };
+}
 
 function openIpadHubModal() {
   activeHubBackdrop?.remove();
@@ -992,17 +1111,150 @@ function openIpadHubModal() {
   const wsStrip = document.createElement("div");
   wsStrip.className = "ps-hub-ws-strip";
 
+  const offlineBar = document.createElement("div");
+  offlineBar.className = "ps-hub-offline-bar";
+  offlineBar.hidden = true;
+  const offlineInfo = document.createElement("span");
+  offlineInfo.className = "ps-hub-offline-info";
+  const offlineBtn = document.createElement("button");
+  offlineBtn.type = "button";
+  offlineBtn.className = "ps-hub-mini-btn";
+  offlineBar.append(offlineInfo, offlineBtn);
+
   const list = document.createElement("div");
   list.className = "ps-hub-list";
 
-  modal.append(header, search, wsHead, wsStrip, list);
+  modal.append(header, search, wsHead, wsStrip, offlineBar, list);
 
   let loadedFolders = [];
   let loadedPdfs = [];
+  let cachedMap = new Map();
   let loadError = "";
   let needsSignIn = false;
   let loading = false;
   let loadTicket = 0;
+
+  function renderOfflineBar() {
+    const ws = getWorkspace(state.activeWorkspace);
+    if (!ws || ws.source !== "gdrive" || !ws.folderId) {
+      offlineBar.hidden = true;
+      return;
+    }
+    offlineBar.hidden = false;
+    const job = activeOfflineJob?.wsPath === ws.path ? activeOfflineJob : null;
+    if (job) {
+      offlineInfo.textContent = `Downloading ${job.done} / ${job.total} PDFs for offline use…`;
+      offlineBtn.textContent = `Cancel (${job.done}/${job.total})`;
+      offlineBtn.disabled = false;
+      offlineBtn.classList.remove("offline-ready");
+      return;
+    }
+    const allPaths = new Set();
+    for (const f of ws.openFiles ?? []) {
+      if (f.path.startsWith("gdrive:")) allPaths.add(f.path);
+    }
+    for (const p of loadedPdfs) {
+      if (p.path.startsWith("gdrive:")) allPaths.add(p.path);
+    }
+    const total = allPaths.size;
+    let cachedCount = 0;
+    for (const path of allPaths) {
+      if (cachedMap.has(path)) cachedCount++;
+    }
+    if (loading) {
+      offlineInfo.textContent = "Checking offline status…";
+      offlineBtn.textContent = "⬇ Save Offline";
+      offlineBtn.disabled = true;
+      offlineBtn.classList.remove("offline-ready");
+    } else if (total === 0) {
+      offlineInfo.textContent = "No Drive PDFs in this workspace";
+      offlineBtn.textContent = "⬇ Save Offline";
+      offlineBtn.disabled = true;
+      offlineBtn.classList.remove("offline-ready");
+    } else if (cachedCount >= total) {
+      offlineInfo.textContent = `✓ All ${total} PDFs available offline`;
+      offlineBtn.textContent = navigator.onLine ? "✓ Update Offline" : "✓ All Offline";
+      offlineBtn.disabled = !navigator.onLine;
+      offlineBtn.classList.add("offline-ready");
+    } else {
+      offlineInfo.textContent = `Offline: ${cachedCount} / ${total} PDFs cached`;
+      offlineBtn.textContent = "⬇ Save Offline";
+      offlineBtn.disabled = !navigator.onLine;
+      offlineBtn.classList.remove("offline-ready");
+    }
+  }
+
+  function makeOfflineBadge(path, doc) {
+    const cached = cachedMap.get(path);
+    if (cached?.dirty || doc?.dirty) {
+      const b = document.createElement("span");
+      b.className = "ps-hub-badge-dirty";
+      b.textContent = "Unsynced";
+      return b;
+    }
+    if (cached) {
+      const b = document.createElement("span");
+      b.className = "ps-hub-badge-offline";
+      b.textContent = "✓ Offline";
+      return b;
+    }
+    return null;
+  }
+
+  offlineBtn.onclick = async () => {
+    const ws = getWorkspace(state.activeWorkspace);
+    if (!ws || ws.source !== "gdrive" || !ws.folderId) return;
+    if (activeOfflineJob?.wsPath === ws.path) {
+      activeOfflineJob.cancelled = true;
+      offlineInfo.textContent = "Cancelling download…";
+      offlineBtn.disabled = true;
+      return;
+    }
+    if (!loadedPdfs.length) return;
+    const job = { wsPath: ws.path, total: loadedPdfs.length, done: 0, downloaded: 0, skipped: 0, failed: 0, cancelled: false };
+    activeOfflineJob = job;
+    renderOfflineBar();
+    try {
+      const result = await downloadWorkspaceOffline(ws, loadedPdfs, {
+        isCancelled: () => job.cancelled,
+        onProgress: ({ done, total, downloaded, skipped, failed, cachedItem }) => {
+          job.done = done;
+          job.total = total;
+          job.downloaded = downloaded;
+          job.skipped = skipped;
+          job.failed = failed;
+          if (cachedItem) {
+            cachedMap.set(cachedItem.id, cachedItem);
+          }
+          if (backdrop.isConnected) {
+            renderOfflineBar();
+            if (cachedItem) renderContents();
+          }
+        },
+      });
+      if (result.authFailed) {
+        toast("Sign in to Google Drive to finish offline download", "error");
+      } else if (result.cancelled) {
+        toast(`Cancelled — saved ${result.downloaded} PDF${result.downloaded === 1 ? "" : "s"} offline`);
+      } else if (result.downloaded > 0) {
+        toast(`Saved ${result.downloaded} PDF${result.downloaded === 1 ? "" : "s"} offline${result.failed ? ` (${result.failed} failed)` : ""}`);
+      } else if (result.failed > 0) {
+        toast(`Failed to download ${result.failed} PDF${result.failed === 1 ? "" : "s"}`, "error");
+      } else if (result.ok) {
+        toast("All PDFs are already saved offline");
+      }
+    } catch (err) {
+      toast(err?.message || "Offline download failed", "error");
+    } finally {
+      if (activeOfflineJob === job) {
+        activeOfflineJob = null;
+      }
+      if (backdrop.isConnected) {
+        renderOfflineBar();
+        renderContents();
+      }
+    }
+  };
 
   function makeSectionHead(text) {
     const el = document.createElement("div");
@@ -1108,8 +1360,9 @@ function openIpadHubModal() {
       list.append(makeSectionHead("Open in Workspace"));
       for (const entry of openFiles) {
         const doc = openDocs.get(entry.path);
+        const isCached = cachedMap.has(entry.path);
         const row = document.createElement("div");
-        row.className = `ps-hub-row${entry.path === activeFile ? " active" : ""}`;
+        row.className = `ps-hub-row${entry.path === activeFile ? " active" : ""}${!navigator.onLine && !isCached ? " uncached" : ""}`;
         const main = document.createElement("button");
         main.type = "button";
         main.className = "ps-hub-row-main";
@@ -1132,9 +1385,12 @@ function openIpadHubModal() {
           close();
           await openFile(entry.path, { name: entry.name, relPath: entry.relPath });
         };
+        const badge = makeOfflineBadge(entry.path, doc);
         const meta = document.createElement("span");
         meta.className = "ps-hub-row-meta";
-        meta.textContent = `${entry.path === activeFile ? "Active · " : ""}p.${entry.page || 1}`;
+        meta.textContent = !navigator.onLine && !isCached
+          ? "Online only"
+          : `${entry.path === activeFile ? "Active · " : ""}p.${entry.page || 1}`;
         const closeFileBtn = document.createElement("button");
         closeFileBtn.type = "button";
         closeFileBtn.className = "ps-tab-close";
@@ -1144,9 +1400,12 @@ function openIpadHubModal() {
           e.stopPropagation();
           await closeSpecificFile(entry.path);
           renderWorkspaces();
+          renderOfflineBar();
           renderContents();
         };
-        row.append(main, meta, closeFileBtn);
+        row.append(main);
+        if (badge) row.append(badge);
+        row.append(meta, closeFileBtn);
         list.append(row);
       }
     }
@@ -1202,9 +1461,10 @@ function openIpadHubModal() {
     } else if (filteredPdfs.length) {
       list.append(makeSectionHead("Files"));
       for (const pdf of filteredPdfs) {
+        const isCached = cachedMap.has(pdf.path);
         const row = document.createElement("button");
         row.type = "button";
-        row.className = "ps-hub-row ps-hub-row-btn";
+        row.className = `ps-hub-row ps-hub-row-btn${!navigator.onLine && !isCached ? " uncached" : ""}`;
         const left = document.createElement("div");
         left.className = "ps-hub-row-main";
         const name = document.createElement("span");
@@ -1217,13 +1477,22 @@ function openIpadHubModal() {
           sub.textContent = pdf.relPath;
           left.append(sub);
         }
+        const badge = makeOfflineBadge(pdf.path, openDocs.get(pdf.path));
         const meta = document.createElement("span");
         meta.className = "ps-hub-row-meta";
-        meta.textContent = "Open";
-        row.append(left, meta);
+        meta.textContent = !navigator.onLine && !isCached ? "Online only" : "Open";
+        row.append(left);
+        if (badge) row.append(badge);
+        row.append(meta);
         row.onclick = async () => {
           close();
-          await openFile(pdf.path, { name: pdf.name, relPath: pdf.relPath, driveId: pdf.id, folderId: ws.folderId });
+          await openFile(pdf.path, {
+            name: pdf.name,
+            relPath: pdf.relPath,
+            driveId: pdf.id,
+            folderId: ws.folderId,
+            modifiedTime: pdf.modifiedTime ?? null,
+          });
         };
         list.append(row);
       }
@@ -1245,12 +1514,18 @@ function openIpadHubModal() {
 
     if (!ws) {
       loading = false;
+      renderOfflineBar();
       renderContents();
       return;
     }
 
     loading = true;
+    renderOfflineBar();
     renderContents();
+
+    const cachedList = await listCachedFileMeta();
+    if (ticket !== loadTicket) return;
+    cachedMap = new Map(cachedList.map((item) => [item.id, item]));
 
     if (ws.source === "gdrive" && ws.folderId && navigator.onLine && gdrive.getClientId()) {
       if (!gdrive.isSignedIn()) {
@@ -1261,15 +1536,18 @@ function openIpadHubModal() {
           if (ticket !== loadTicket) return;
           loadedFolders = folders;
           loadedPdfs = pdfs;
+          void setMeta(`ws-index:${ws.folderId}`, { folders, pdfs, updatedAt: Date.now() }).catch(() => undefined);
           for (const pdf of pdfs) {
             driveMetaCache.set(pdf.path, {
               name: pdf.name,
               relPath: pdf.relPath,
               driveId: pdf.id,
               folderId: ws.folderId,
+              modifiedTime: pdf.modifiedTime ?? null,
             });
           }
           loading = false;
+          renderOfflineBar();
           renderContents();
           return;
         } catch (err) {
@@ -1283,10 +1561,28 @@ function openIpadHubModal() {
       }
     }
 
-    const cached = await listCachedFilesInFolder(ws.folderId || "local");
+    const folderKey = ws.folderId || "local";
+    const cachedIndex = ws.folderId ? await getMeta(`ws-index:${ws.folderId}`, null) : null;
     if (ticket !== loadTicket) return;
-    loadedPdfs = cached.map((item) => ({ path: item.id, name: item.name, relPath: item.name, id: item.driveId }));
+    loadedFolders = cachedIndex?.folders ?? [];
+    const byPath = new Map();
+    for (const pdf of cachedIndex?.pdfs ?? []) {
+      byPath.set(pdf.path, pdf);
+    }
+    for (const item of cachedList) {
+      if (item.folderId === folderKey && !byPath.has(item.id)) {
+        byPath.set(item.id, {
+          path: item.id,
+          name: item.name,
+          relPath: item.relPath || item.name,
+          id: item.driveId,
+          modifiedTime: item.modifiedTime ?? null,
+        });
+      }
+    }
+    loadedPdfs = [...byPath.values()].sort((a, b) => (a.relPath || a.name).localeCompare(b.relPath || b.name));
     loading = false;
+    renderOfflineBar();
     renderContents();
   }
 

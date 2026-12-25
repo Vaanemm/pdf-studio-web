@@ -265,9 +265,9 @@ export async function listPdfsRecursive(rootFolderId, maxResults = 500) {
   return pdfs;
 }
 
-export async function downloadFile(fileId) {
+export async function downloadFile(fileId, { interactive = true } = {}) {
   const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
-  const resp = await driveFetch(url, {}, { interactive: true });
+  const resp = await driveFetch(url, {}, { interactive });
   return new Uint8Array(await resp.arrayBuffer());
 }
 
