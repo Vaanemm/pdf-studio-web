@@ -6,7 +6,7 @@
  */
 import * as model from "./annotations.mjs";
 import { ICON, PALETTES, h, hostCommand, iconNode, pref, setPref } from "./core.mjs";
-import { pickPicture } from "./insert.mjs";
+import { pasteImageBlob, pickPicture } from "./insert.mjs";
 import { activeTool, chooseTool, onToolChange, setToolStyle, toolStyle } from "./tools.mjs";
 
 const PENCIL_TOOLS = [
@@ -27,6 +27,7 @@ const PEN_WIDTHS = [1, 2, 3, 5, 8, 12];
 
 let barEl = null;
 let widthPopEl = null;
+let imagePopEl = null;
 let lastPencilTool = pref("pencilTool", "ink");
 if (!["ink", "highlight", "eraser"].includes(lastPencilTool)) {
   lastPencilTool = "ink";
@@ -85,11 +86,123 @@ function closeWidthPopover() {
   barEl?._widthBtn?.setAttribute("aria-expanded", "false");
 }
 
+function closeImagePopover() {
+  imagePopEl?.remove();
+  imagePopEl = null;
+  barEl?._toolButtons?.get("image")?.setAttribute("aria-expanded", "false");
+}
+
+function toggleImagePopover() {
+  if (imagePopEl) {
+    closeImagePopover();
+    return;
+  }
+  closeWidthPopover();
+  const anchor = barEl?._toolButtons?.get("image");
+  if (!anchor) return;
+
+  imagePopEl = h("div", { className: "pdf-pencil-image-pop", role: "menu", "aria-label": "Add image" });
+
+  const pasteIcon = h("span", { className: "pdf-pencil-menu-icon", "aria-hidden": "true" });
+  pasteIcon.innerHTML = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3" width="9" height="11" rx="1.5"/><path d="M6 3V2a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1"/><path d="M6 8h4M6 10.5h3"/></svg>`;
+
+  const pasteBtn = h(
+    "button",
+    {
+      type: "button",
+      className: "pdf-pencil-menu-btn",
+      role: "menuitem",
+      onmousedown: (event) => event.preventDefault(),
+      onclick: () => {
+        if (!navigator.clipboard?.read) {
+          closeImagePopover();
+          window.dispatchEvent(new CustomEvent("ps:toast", { detail: { message: "Clipboard paste unavailable — use Cmd+V or Choose Photo" } }));
+          return;
+        }
+        // Must invoke navigator.clipboard.read() synchronously inside onclick for iPadOS Safari activation.
+        const readPromise = navigator.clipboard.read();
+        closeImagePopover();
+        (async () => {
+          try {
+            const items = await readPromise;
+            const pickType = (types) =>
+              types.includes("image/png")
+                ? "image/png"
+                : types.includes("image/jpeg")
+                  ? "image/jpeg"
+                  : types.find((t) => t.startsWith("image/"));
+            let blob = null;
+            for (const item of items) {
+              const imgType = pickType(item.types);
+              if (imgType) {
+                blob = await item.getType(imgType);
+                break;
+              }
+            }
+            if (!blob) {
+              window.dispatchEvent(new CustomEvent("ps:toast", { detail: { message: "No image in clipboard" } }));
+              return;
+            }
+            const ok = await pasteImageBlob(blob);
+            if (ok) {
+              chooseTool("select");
+              window.dispatchEvent(new CustomEvent("ps:toast", { detail: { message: "Pasted image from clipboard" } }));
+            } else {
+              window.dispatchEvent(new CustomEvent("ps:toast", { detail: { message: "Could not paste image" } }));
+            }
+          } catch {
+            window.dispatchEvent(new CustomEvent("ps:toast", { detail: { message: "No image in clipboard" } }));
+          } finally {
+            refreshBar();
+          }
+        })();
+      },
+    },
+    pasteIcon,
+    h("span", {}, "Paste from Clipboard"),
+  );
+
+  const fileIcon = iconNode("span", ICON.image, { className: "pdf-pencil-menu-icon", "aria-hidden": "true" });
+  const fileBtn = h(
+    "button",
+    {
+      type: "button",
+      className: "pdf-pencil-menu-btn",
+      role: "menuitem",
+      onmousedown: (event) => event.preventDefault(),
+      onclick: async () => {
+        closeImagePopover();
+        const ok = await pickPicture();
+        if (ok) {
+          if (activeTool() !== "image") {
+            chooseTool("image");
+          }
+          window.dispatchEvent(new CustomEvent("ps:toast", { detail: { message: "Tap page to place image" } }));
+        }
+        refreshBar();
+      },
+    },
+    fileIcon,
+    h("span", {}, "Choose Photo / File…"),
+  );
+
+  imagePopEl.append(pasteBtn, fileBtn);
+  const btnRect = anchor.getBoundingClientRect();
+  const barRect = barEl.getBoundingClientRect();
+  document.body.append(imagePopEl);
+  const popRect = imagePopEl.getBoundingClientRect();
+  const left = Math.max(8, Math.min(btnRect.left + btnRect.width / 2 - popRect.width / 2, window.innerWidth - popRect.width - 8));
+  imagePopEl.style.left = `${left}px`;
+  imagePopEl.style.top = `${barRect.bottom + 8}px`;
+  anchor.setAttribute("aria-expanded", "true");
+}
+
 function toggleWidthPopover() {
   if (widthPopEl) {
     closeWidthPopover();
     return;
   }
+  closeImagePopover();
   if (!barEl?._widthBtn) return;
 
   const currentWidth = Number(toolStyle("ink")?.width) || 2;
@@ -172,8 +285,12 @@ function mountBar() {
       dataset: { tool: name },
       onmousedown: (event) => event.preventDefault(),
       onclick: async () => {
-        closeWidthPopover();
         if (name === "image") {
+          if (globalThis.__PDF_STUDIO_WEB__) {
+            toggleImagePopover();
+            return;
+          }
+          closeWidthPopover();
           const ok = await pickPicture();
           if (ok) {
             if (activeTool() !== "image") {
@@ -184,6 +301,8 @@ function mountBar() {
           refreshBar();
           return;
         }
+        closeWidthPopover();
+        closeImagePopover();
         if (name === "ink") {
           ensureOpaquePen();
         }
@@ -196,6 +315,10 @@ function mountBar() {
         refreshBar();
       },
     });
+    if (name === "image" && globalThis.__PDF_STUDIO_WEB__) {
+      btn.setAttribute("aria-haspopup", "menu");
+      btn.setAttribute("aria-expanded", "false");
+    }
     toolButtons.set(name, btn);
     barEl.append(btn);
   }
@@ -309,6 +432,7 @@ function mountBar() {
       onmousedown: (event) => event.preventDefault(),
       onclick: () => {
         closeWidthPopover();
+        closeImagePopover();
         window.dispatchEvent(new CustomEvent("ps:open-ipad-hub"));
       },
     });
@@ -367,12 +491,17 @@ function mountBar() {
       if (widthPopEl && !widthPopEl.contains(event.target) && !widthBtn.contains(event.target)) {
         closeWidthPopover();
       }
+      const imageBtn = toolButtons.get("image");
+      if (imagePopEl && !imagePopEl.contains(event.target) && !imageBtn?.contains(event.target)) {
+        closeImagePopover();
+      }
     },
     true,
   );
   window.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && widthPopEl) {
-      closeWidthPopover();
+    if (event.key === "Escape") {
+      if (widthPopEl) closeWidthPopover();
+      if (imagePopEl) closeImagePopover();
     }
   });
   refreshBar();

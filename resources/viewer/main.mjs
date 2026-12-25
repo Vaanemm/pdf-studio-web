@@ -9,7 +9,7 @@ import { closeCopilot, copilotOpen, onCopilotReply, pdfContext, setupCopilot } f
 import * as model from "./annotations.mjs";
 import { cardId, closeCard, flushCard, hidePeek, setupCard } from "./card.mjs";
 import { config, h, hostCommand, isTextInput, pdfApp, pdfViewer, pref, reportError, setPref, toHost } from "./core.mjs";
-import { commitTextBox, pasteClipboardPicture, pickClipboardPicture, pickPicture } from "./insert.mjs";
+import { commitTextBox, pasteClipboardPicture, pasteImageBlob, pickClipboardPicture, pickPicture } from "./insert.mjs";
 import { TEXT_LAYER_FONTS, attachAllLayers, attachLayers, clearLayers, installFonts, redrawAll } from "./layers.mjs";
 import { setupPencilUi } from "./pencil.mjs";
 import { setupPointer } from "./pointer.mjs";
@@ -111,6 +111,33 @@ function start() {
   window.addEventListener("keydown", routeKey, true);
   window.addEventListener("paste", (event) => {
     if (isTextInput(event.target) || event.target?.closest?.(".pdf-dialog-backdrop")) {
+      return;
+    }
+    const clipFiles = [];
+    for (const item of event.clipboardData?.items ?? []) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) clipFiles.push(file);
+      }
+    }
+    if (!clipFiles.length) {
+      for (const file of event.clipboardData?.files ?? []) {
+        if (file.type.startsWith("image/")) {
+          clipFiles.push(file);
+        }
+      }
+    }
+    if (clipFiles.length) {
+      event.preventDefault();
+      pasteImageBlob(clipFiles[0])
+        .then((pasted) => {
+          if (pasted) {
+            window.dispatchEvent(new CustomEvent("ps:toast", { detail: { message: "Pasted image from clipboard" } }));
+          }
+        })
+        .catch(() => {
+          window.dispatchEvent(new CustomEvent("ps:toast", { detail: { message: "Could not paste image" } }));
+        });
       return;
     }
     pasteClipboardPicture().then((pasted) => {

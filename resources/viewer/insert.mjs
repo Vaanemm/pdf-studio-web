@@ -187,6 +187,28 @@ export async function pickClipboardPicture() {
   return true;
 }
 
+/** Immediately paste an image Blob into the center of the current page. */
+export async function pasteImageBlob(blob) {
+  if (model.readOnlyReason() || !blob) {
+    return false;
+  }
+  const url = await readDataUrl(blob);
+  chosenPicture = await readPictureDataUrl(url, blob.type || "image/png");
+  const page = currentPage();
+  const vp = baseViewport(page);
+  if (!vp) {
+    return false;
+  }
+  const [, , pageWidth, pageHeight] = vp.viewBox;
+  const picture = pictureAt(page, pageWidth / 2, pageHeight / 2);
+  if (!picture) {
+    return false;
+  }
+  model.add([picture], "Add Image");
+  model.select(picture.id);
+  return true;
+}
+
 /** Immediately paste the clipboard image into the center of the current page. */
 export async function pasteClipboardPicture() {
   if (model.readOnlyReason() || !(await pickClipboardPicture())) {
