@@ -25,6 +25,7 @@ const TOOL_LABELS = {
   strikeout: "Strikethrough text",
   squiggly: "Squiggly underline",
   ink: "Draw freehand",
+  shape: "Smart shapes & straight lines",
   eraser: "Erase drawings & highlights",
   line: "Draw line",
   arrow: "Draw arrow",
@@ -282,8 +283,8 @@ function collapseToFit(collapsible) {
 // --- Style panel -----------------------------------------------------------------------
 // The same controls edit a tool's defaults (`{ tool }`) and an existing annotation (`{ id }`).
 
-const HAS_WIDTH = new Set(["ink", "line", "arrow", "square", "circle", "signature", "check", "cross", "underline", "strikeout", "squiggly"]);
-const HAS_OPACITY = new Set(["ink", "highlight", "underline", "strikeout", "squiggly", "image", "square", "circle", "line", "arrow", "freetext"]);
+const HAS_WIDTH = new Set(["ink", "shape", "line", "arrow", "square", "circle", "signature", "check", "cross", "underline", "strikeout", "squiggly"]);
+const HAS_OPACITY = new Set(["ink", "shape", "highlight", "underline", "strikeout", "squiggly", "image", "square", "circle", "line", "arrow", "freetext"]);
 const HAS_FILL = new Set(["square", "circle"]);
 const STYLE_NAMES = { swoosh: "Hand-drawn", classic: "Classic", boxed: "In a box", solid: "Solid", ring: "Ring" };
 

@@ -231,6 +231,11 @@ export const ICON = {
   strikeout: svgIcon(outline("M11.3 3.5C10.7 2.7 9.6 2.2 8 2.2c-2 0-3.3 1-3.3 2.4 0 1 .6 1.7 1.6 2.2M10.5 9.2c.6.4.9 1 .9 1.6 0 1.6-1.4 2.7-3.4 2.7-1.9 0-3.2-.7-3.7-2M2 8h12")),
   // Just a loopy line: drawing a pen here would look too much like the marker.
   ink: svgIcon(outline("M2 11.5C3.5 6 6.5 2.5 8 4s-3.5 7.5-1.5 8.5S11 7 12 8.5s-.5 4 2 4", 1.4)),
+  shape: svgIcon(
+    outline("M8 2 11.2 7.2H4.8Z", 1.2) +
+    `<rect x="2.2" y="9" width="4.8" height="4.8" rx="0.6" fill="none" stroke="currentColor" stroke-width="1.2"/>` +
+    `<circle cx="11.4" cy="11.4" r="2.6" fill="none" stroke="currentColor" stroke-width="1.2"/>`
+  ),
   eraser: svgIcon(outline("M2.2 10.6 9.3 3.5a1.5 1.5 0 0 1 2.1 0l2.1 2.1a1.5 1.5 0 0 1 0 2.1L8.4 12.8H4.3Z") + outline("M6.2 6.6l4.2 4.2") + outline("M2 13.8h12")),
   undo: svgIcon(outline("M4.2 6.5H10a3.5 3.5 0 0 1 0 7H7.5") + outline("M6.4 4.2 4 6.5l2.4 2.3")),
   redo: svgIcon(outline("M11.8 6.5H6a3.5 3.5 0 0 0 0 7h2.5") + outline("M9.6 4.2 12 6.5l-2.4 2.3")),

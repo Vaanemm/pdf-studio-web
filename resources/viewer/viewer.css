@@ -325,7 +325,7 @@ button.pdf-status-pill:hover {
 
 /* One cursor per tool: pen, highlighter, crosshair for anything placed or dragged out,
    I-beam for text boxes and line marks. */
-#viewerContainer:is(.pdf-tool-note, .pdf-tool-line, .pdf-tool-arrow, .pdf-tool-square, .pdf-tool-circle, .pdf-tool-image, .pdf-tool-signature, .pdf-tool-check, .pdf-tool-cross, .pdf-tool-dot) :is(.page, .page *) {
+#viewerContainer:is(.pdf-tool-note, .pdf-tool-shape, .pdf-tool-line, .pdf-tool-arrow, .pdf-tool-square, .pdf-tool-circle, .pdf-tool-image, .pdf-tool-signature, .pdf-tool-check, .pdf-tool-cross, .pdf-tool-dot) :is(.page, .page *) {
   cursor: crosshair;
 }
 
@@ -348,7 +348,7 @@ button.pdf-status-pill:hover {
 }
 
 /* While a dragging tool is active, the page text cannot be selected. */
-#viewerContainer:is(.pdf-tool-ink, .pdf-tool-eraser, .pdf-tool-line, .pdf-tool-arrow, .pdf-tool-square, .pdf-tool-circle, .pdf-tool-note, .pdf-tool-image, .pdf-tool-signature, .pdf-tool-check, .pdf-tool-cross, .pdf-tool-dot) .textLayer {
+#viewerContainer:is(.pdf-tool-ink, .pdf-tool-shape, .pdf-tool-eraser, .pdf-tool-line, .pdf-tool-arrow, .pdf-tool-square, .pdf-tool-circle, .pdf-tool-note, .pdf-tool-image, .pdf-tool-signature, .pdf-tool-check, .pdf-tool-cross, .pdf-tool-dot) .textLayer {
   user-select: none;
 }
 
@@ -1884,4 +1884,140 @@ body.pdf-studio-minimal .pdf-pencil-bar {
   background: #fff4ce;
   color: #3b2e00;
   font: 12px/1.4 var(--pdf-font);
+}
+
+/* --- Multi-page selection in Pages thumbnail sidebar ---------------------------------------- */
+
+.pdf-thumbs-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  margin-top: 6px;
+  border-radius: 8px;
+  background: light-dark(rgba(0, 102, 255, 0.08), rgba(10, 132, 255, 0.18));
+  border: 1px solid light-dark(rgba(0, 102, 255, 0.18), rgba(10, 132, 255, 0.32));
+  color: var(--pdf-text);
+  font: 12px/1 var(--pdf-font);
+  box-sizing: border-box;
+}
+
+.pdf-thumbs-bar[hidden] {
+  display: none;
+}
+
+.pdf-thumbs-count {
+  flex: 1;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pdf-thumbs-delete {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: light-dark(#d92d20, #ff453a);
+  color: #ffffff;
+  font: 600 11px/1 var(--pdf-font);
+  cursor: pointer;
+}
+
+.pdf-thumbs-delete > svg {
+  width: 12px;
+  height: 12px;
+}
+
+.pdf-thumbs-delete:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
+.pdf-thumbs-delete:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.pdf-thumbs-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+}
+
+.pdf-thumbs-clear > svg {
+  width: 13px;
+  height: 13px;
+}
+
+.pdf-thumbs-clear:hover {
+  opacity: 1;
+  background: var(--pdf-hover);
+}
+
+#thumbnailsView .thumbnailImageContainer > .pdf-thumb-check {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid light-dark(rgba(0, 0, 0, 0.32), rgba(255, 255, 255, 0.55));
+  background: light-dark(rgba(255, 255, 255, 0.9), rgba(28, 28, 30, 0.82));
+  color: transparent;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+#thumbnailsView .thumbnailImageContainer > .pdf-thumb-check > svg {
+  width: 12px;
+  height: 12px;
+}
+
+#thumbnailsView .thumbnail:hover .pdf-thumb-check,
+#thumbnailsView .thumbnailImageContainer:focus-within > .pdf-thumb-check,
+#thumbnailsView.pdf-multi-select .pdf-thumb-check,
+#thumbnailsView .thumbnail.pdf-thumb-selected .pdf-thumb-check {
+  opacity: 1;
+}
+
+#thumbnailsView .thumbnail.pdf-thumb-selected > .thumbnailImageContainer {
+  outline: 3px solid light-dark(#0066ff, #0a84ff);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px light-dark(rgba(0, 102, 255, 0.16), rgba(10, 132, 255, 0.24));
+}
+
+#thumbnailsView .thumbnail.pdf-thumb-selected > .thumbnailImageContainer > .pdf-thumb-check {
+  background: light-dark(#0066ff, #0a84ff);
+  border-color: light-dark(#0066ff, #0a84ff);
+  color: #ffffff;
+}
+
+#thumbnailsView .thumbnail.pdf-thumb-selected > .thumbnailImageContainer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: 8px;
+  background: light-dark(rgba(0, 102, 255, 0.12), rgba(10, 132, 255, 0.18));
+  pointer-events: none;
 }

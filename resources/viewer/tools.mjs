@@ -10,12 +10,12 @@ import { MARK_STYLES } from "./geometry.mjs";
 /** The tools that share one toolbar button with a flyout. */
 export const TOOL_GROUPS = {
   markup: ["highlight", "underline", "strikeout", "squiggly"],
-  draw: ["ink", "eraser", "line", "arrow", "square", "circle"],
+  draw: ["ink", "shape", "eraser", "line", "arrow", "square", "circle"],
   // Modelled on Acrobat's Fill & Sign, which can add text too; pictures are placed the same way.
   insert: ["freetext", "image", "signature", "check", "cross", "dot"],
 };
 export const TEXT_MARKS = TOOL_GROUPS.markup;
-export const DRAG_TOOLS = ["ink", "line", "arrow", "square", "circle"];
+export const DRAG_TOOLS = ["ink", "shape", "line", "arrow", "square", "circle"];
 
 /** Text-box fonts: the PDF standard three, then those in resources/fonts (src/pdf/fonts.ts embeds them). */
 export const FONT_FAMILIES = ["Helvetica", "Times", "Courier", "Roboto", "Lora", "Comic Neue"];
@@ -25,7 +25,7 @@ export const STROKE_WIDTHS = [1, 2, 3, 5, 8];
 export const MARK_WIDTHS = [0.5, 1, 2, 3];
 export { MARK_STYLES };
 
-const STICKY_BY_DEFAULT = new Set(["ink", "eraser"]);
+const STICKY_BY_DEFAULT = new Set(["ink", "shape", "eraser"]);
 const [YELLOW, RED] = [presetColor("Yellow", PALETTES.markup[0].color), presetColor("Red", "#FF453A")];
 const STYLE_DEFAULTS = {
   note: { color: YELLOW },
@@ -36,6 +36,7 @@ const STYLE_DEFAULTS = {
   strikeout: { color: RED, width: 1, opacity: 0.7 },
   squiggly: { color: RED, width: 1, opacity: 0.7 },
   ink: { color: RED, width: 2, opacity: 1 },
+  shape: { color: RED, width: 2, opacity: 1 },
   line: { color: RED, width: 2 },
   arrow: { color: RED, width: 2 },
   square: { color: RED, width: 2 },
@@ -165,7 +166,7 @@ const SIGN_MARKS = { check: ["ink", "Checkmark"], cross: ["ink", "Cross"], dot: 
 /** The model fields of an annotation made with `name`, in its current style (a mark's `style` shapes it when placed, see pointer.mjs). */
 export function fieldsFor(name) {
   const { color, width, opacity, font, fill, style, align, vertical } = currentStyles[name];
-  const [kind, subject] = SIGN_MARKS[name] ?? [name === "arrow" ? "line" : name];
+  const [kind, subject] = SIGN_MARKS[name] ?? [name === "arrow" ? "line" : name === "shape" ? "ink" : name];
   return {
     kind,
     subtype: SUBTYPE_OF[kind],

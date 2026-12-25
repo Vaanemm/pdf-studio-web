@@ -152,7 +152,7 @@ function drawInk(a, viewport) {
       for (let i = 0; i + 1 < stroke.length; i += 2) {
         pts.push(toView(viewport, stroke[i], stroke[i + 1]));
       }
-      if (globalThis.__PDF_STUDIO_WEB__) {
+      if (globalThis.__PDF_STUDIO_WEB__ && a.subject !== "Shape") {
         return inkSvgPath(pts);
       }
       const points = pts.map((p) => p.join(" "));

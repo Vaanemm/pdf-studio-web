@@ -39,6 +39,14 @@ function validScale(scale) {
   return null;
 }
 
+function validScrollMode(mode) {
+  return Number.isInteger(mode) && mode >= 0 && mode <= 3 ? mode : null;
+}
+
+function validSpreadMode(mode) {
+  return Number.isInteger(mode) && mode >= 0 && mode <= 2 ? mode : null;
+}
+
 function cloneAnnotations(annotations) {
   return Array.isArray(annotations) ? JSON.parse(JSON.stringify(annotations)) : [];
 }
@@ -159,9 +167,13 @@ function ensureOpenFile(wsPath, filePath, meta = {}) {
       scale: validScale(remembered?.scale) ?? "auto",
       left: remembered?.left ?? null,
       top: remembered?.top ?? null,
+      scrollMode: validScrollMode(remembered?.scrollMode),
+      spreadMode: validSpreadMode(remembered?.spreadMode),
     };
   }
   entry.scale = validScale(entry.scale) ?? "auto";
+  entry.scrollMode = validScrollMode(entry.scrollMode);
+  entry.spreadMode = validSpreadMode(entry.spreadMode);
   ws.openFiles.unshift(entry);
   ws.activeFile = filePath;
   saveState();
@@ -188,9 +200,22 @@ function updateFileView(wsPath, filePath, view) {
     } else if (view.top === null) {
       target.top = null;
     }
+    const nextScroll = validScrollMode(view.scrollMode);
+    if (nextScroll !== null) {
+      target.scrollMode = nextScroll;
+    } else if (view.scrollMode === null) {
+      target.scrollMode = null;
+    }
+    const nextSpread = validSpreadMode(view.spreadMode);
+    if (nextSpread !== null) {
+      target.spreadMode = nextSpread;
+    } else if (view.spreadMode === null) {
+      target.spreadMode = null;
+    }
   };
   const remembered =
-    state.fileViews[filePath] ?? (state.fileViews[filePath] = { page: 1, scale: "auto", left: null, top: null });
+    state.fileViews[filePath] ??
+    (state.fileViews[filePath] = { page: 1, scale: "auto", left: null, top: null, scrollMode: null, spreadMode: null });
   apply(remembered);
   const ws = getWorkspace(wsPath);
   const entry = ws?.openFiles.find((f) => f.path === filePath);
@@ -233,10 +258,10 @@ class BrowserPdfDoc {
     this.driveId = meta.driveId || null;
     this.folderId = meta.folderId || null;
     this.modifiedTime = meta.modifiedTime ?? null;
-    this.baseBytes = baseBytes instanceof Uint8Array ? baseBytes : new Uint8Array(baseBytes);
-    this.viewBytes = parsed.viewBytes;
     this.readOnly = parsed.readOnly;
     this.state = {
+      baseBytes: baseBytes instanceof Uint8Array ? baseBytes : new Uint8Array(baseBytes),
+      viewBytes: parsed.viewBytes,
       annotations: cloneAnnotations(parsed.annotations),
       formData: null,
     };
@@ -245,8 +270,16 @@ class BrowserPdfDoc {
     this.dirty = false;
   }
 
+  get baseBytes() {
+    return this.state.baseBytes;
+  }
+
+  get viewBytes() {
+    return this.state.viewBytes;
+  }
+
   viewPayload() {
-    const data = this.state.formData ?? this.viewBytes;
+    const data = this.state.formData ?? this.state.viewBytes;
     return {
       // Clone so pdf.js transferring the buffer to its worker never detaches our cached copy.
       data: (data instanceof Uint8Array ? data : new Uint8Array(data)).slice(),
@@ -257,10 +290,14 @@ class BrowserPdfDoc {
 
   commit(label, annotations, formData = undefined) {
     const prev = {
+      baseBytes: this.state.baseBytes,
+      viewBytes: this.state.viewBytes,
       annotations: cloneAnnotations(this.state.annotations),
       formData: this.state.formData,
     };
     const next = {
+      baseBytes: this.state.baseBytes,
+      viewBytes: this.state.viewBytes,
       annotations: annotations !== undefined ? cloneAnnotations(annotations) : cloneAnnotations(this.state.annotations),
       formData: formData !== undefined ? formData : this.state.formData,
     };
@@ -270,7 +307,42 @@ class BrowserPdfDoc {
     this.state = next;
     this.dirty = true;
     emitSyncState();
-    return { needsFullReload: (prev.formData ?? null) !== (next.formData ?? null) };
+    return { needsFullReload: (prev.formData ?? null) !== (next.formData ?? null) || prev.viewBytes !== next.viewBytes };
+  }
+
+  async applyPageTransform(label, snapshot, transformFn) {
+    if (this.readOnly) {
+      throw new Error("Cannot modify pages of a read-only PDF.");
+    }
+    const { mergeAnnotations, parsePdf } = await getPdfEngine();
+    const annotations = snapshot?.annotations ?? this.state.annotations;
+    const formData = snapshot?.formData ?? this.state.formData;
+    const source = formData ? new Uint8Array(formData) : this.state.baseBytes;
+    const merged = await mergeAnnotations(source, annotations);
+    const nextBaseBytes = await transformFn(merged);
+    if (!nextBaseBytes) {
+      return null;
+    }
+    const parsed = await parsePdf(nextBaseBytes);
+    const prev = {
+      baseBytes: this.state.baseBytes,
+      viewBytes: this.state.viewBytes,
+      annotations: cloneAnnotations(this.state.annotations),
+      formData: this.state.formData,
+    };
+    this.undoStack.push({ label, state: prev });
+    if (this.undoStack.length > 100) this.undoStack.shift();
+    this.redoStack = [];
+    this.readOnly = parsed.readOnly;
+    this.state = {
+      baseBytes: nextBaseBytes,
+      viewBytes: parsed.viewBytes,
+      annotations: cloneAnnotations(parsed.annotations),
+      formData: null,
+    };
+    this.dirty = true;
+    emitSyncState();
+    return { needsFullReload: true };
   }
 
   undo() {
@@ -284,7 +356,7 @@ class BrowserPdfDoc {
     return {
       label: entry.label,
       annotations: cloneAnnotations(this.state.annotations),
-      needsFullReload: (prev.formData ?? null) !== (this.state.formData ?? null),
+      needsFullReload: (prev.formData ?? null) !== (this.state.formData ?? null) || prev.viewBytes !== this.state.viewBytes,
     };
   }
 
@@ -299,7 +371,7 @@ class BrowserPdfDoc {
     return {
       label: entry.label,
       annotations: cloneAnnotations(this.state.annotations),
-      needsFullReload: (prev.formData ?? null) !== (this.state.formData ?? null),
+      needsFullReload: (prev.formData ?? null) !== (this.state.formData ?? null) || prev.viewBytes !== this.state.viewBytes,
     };
   }
 
@@ -307,13 +379,13 @@ class BrowserPdfDoc {
     const { mergeAnnotations, parsePdf } = await getPdfEngine();
     const annotations = snapshot?.annotations ?? this.state.annotations;
     const formData = snapshot?.formData ?? this.state.formData;
-    const source = formData ? new Uint8Array(formData) : this.baseBytes;
+    const source = formData ? new Uint8Array(formData) : this.state.baseBytes;
     const outBytes = await mergeAnnotations(source, annotations);
-    this.baseBytes = outBytes;
     const parsed = await parsePdf(outBytes);
-    this.viewBytes = parsed.viewBytes;
     this.readOnly = parsed.readOnly;
     this.state = {
+      baseBytes: outBytes,
+      viewBytes: parsed.viewBytes,
       annotations: cloneAnnotations(parsed.annotations),
       formData: null,
     };
@@ -512,6 +584,8 @@ async function loadFileIntoViewer(filePath, meta = {}) {
     scale: validScale(entry.scale) ?? "auto",
     left: entry.left ?? null,
     top: entry.top ?? null,
+    scrollMode: entry.scrollMode ?? null,
+    spreadMode: entry.spreadMode ?? null,
   };
   emitShellAction("empty-state", { show: false });
   postToViewer({
@@ -665,9 +739,136 @@ function performUndoRedo(isRedo) {
       fileName: doc.name,
       page: entry?.page || 1,
       viewState: entry,
+      keepSidebar: true,
     });
   } else {
     postToViewer({ type: "annotations", annotations: res.annotations });
+  }
+}
+
+const PAGE_COMMANDS = new Set([
+  "pdf-editor.deletePages",
+  "pdf-editor.rotatePages",
+  "pdf-editor.deletePage",
+  "pdf-editor.rotatePage",
+  "pdf-editor.movePageUp",
+  "pdf-editor.movePageDown",
+  "pdf-editor.insertBlankPageBefore",
+  "pdf-editor.insertBlankPageAfter",
+]);
+
+async function runPageCommand(command, args) {
+  if (!activeFile) return;
+  const targetFile = activeFile;
+  const doc = openDocs.get(targetFile);
+  if (!doc) return;
+  if (doc.readOnly) {
+    toast("Cannot edit pages: document is read-only", "error");
+    return;
+  }
+  const { deletePages, rotatePages, perform, pageAfter } = await getPdfEngine();
+  const snap = await requestSnapshot(true);
+  let label = "Edit Pages";
+  let transform;
+  let targetPage = snap?.viewState?.page || 1;
+  let message = "";
+  const page = Number(args?.[0]);
+  switch (command) {
+    case "pdf-editor.deletePages": {
+      const pages = (Array.isArray(args?.[0]) ? args[0] : [args?.[0]]).filter((p) => Number.isInteger(p));
+      if (!pages.length) return;
+      label = "Delete Pages";
+      transform = (bytes) => deletePages(bytes, pages);
+      targetPage = Math.max(1, Math.min(...pages));
+      message = `Deleted ${pages.length} ${pages.length === 1 ? "page" : "pages"}`;
+      break;
+    }
+    case "pdf-editor.rotatePages": {
+      const pages = (Array.isArray(args?.[0]) ? args[0] : [args?.[0]]).filter((p) => Number.isInteger(p));
+      if (!pages.length) return;
+      const clockwise = args?.[1] !== false;
+      label = "Rotate Pages";
+      transform = (bytes) => rotatePages(bytes, pages, clockwise);
+      targetPage = Math.max(1, Math.min(...pages));
+      message = `Rotated ${pages.length} ${pages.length === 1 ? "page" : "pages"}`;
+      break;
+    }
+    case "pdf-editor.deletePage": {
+      if (!Number.isInteger(page)) return;
+      label = "Delete Page";
+      transform = (bytes) => deletePages(bytes, [page]);
+      targetPage = page;
+      message = `Deleted page ${page}`;
+      break;
+    }
+    case "pdf-editor.rotatePage": {
+      if (!Number.isInteger(page)) return;
+      label = "Rotate Page";
+      transform = (bytes) => perform("rotate", bytes, page);
+      targetPage = page;
+      message = `Rotated page ${page}`;
+      break;
+    }
+    case "pdf-editor.movePageUp": {
+      if (!Number.isInteger(page)) return;
+      label = "Move Page Up";
+      transform = (bytes) => perform("move-up", bytes, page);
+      targetPage = pageAfter("move-up", page);
+      break;
+    }
+    case "pdf-editor.movePageDown": {
+      if (!Number.isInteger(page)) return;
+      label = "Move Page Down";
+      transform = (bytes) => perform("move-down", bytes, page);
+      targetPage = pageAfter("move-down", page);
+      break;
+    }
+    case "pdf-editor.insertBlankPageBefore": {
+      if (!Number.isInteger(page)) return;
+      label = "Insert Blank Page";
+      transform = (bytes) => perform("insert-before", bytes, page);
+      targetPage = page;
+      message = "Inserted blank page";
+      break;
+    }
+    case "pdf-editor.insertBlankPageAfter": {
+      if (!Number.isInteger(page)) return;
+      label = "Insert Blank Page";
+      transform = (bytes) => perform("insert-after", bytes, page);
+      targetPage = pageAfter("insert-after", page);
+      message = "Inserted blank page";
+      break;
+    }
+    default:
+      return;
+  }
+  try {
+    const res = await doc.applyPageTransform(label, snap, transform);
+    if (!res) return;
+    const ws = getWorkspace(state.activeWorkspace);
+    const entry = ws?.openFiles.find((f) => f.path === targetFile);
+    const viewState = {
+      page: targetPage,
+      scale: validScale(snap?.viewState?.scale ?? entry?.scale) ?? "auto",
+      left: null,
+      top: null,
+      scrollMode: validScrollMode(snap?.viewState?.scrollMode ?? entry?.scrollMode),
+      spreadMode: validSpreadMode(snap?.viewState?.spreadMode ?? entry?.spreadMode),
+    };
+    postToViewer({
+      type: "load",
+      ...doc.viewPayload(),
+      filePath: targetFile,
+      fileName: doc.name,
+      page: targetPage,
+      viewState,
+      keepSidebar: true,
+    });
+    if (message) {
+      toast(message);
+    }
+  } catch (err) {
+    toast(err?.message || String(err), "error");
   }
 }
 
@@ -1644,6 +1845,8 @@ async function handleViewerMessage(msg) {
           scale: msg.scale,
           left: msg.left,
           top: msg.top,
+          scrollMode: msg.scrollMode,
+          spreadMode: msg.spreadMode,
         });
       }
       break;
@@ -1670,6 +1873,8 @@ async function handleViewerMessage(msg) {
         performUndoRedo(true);
       } else if (msg.command === "pdf-editor.print") {
         window.print();
+      } else if (PAGE_COMMANDS.has(msg.command)) {
+        await runPageCommand(msg.command, msg.args);
       }
       break;
     }

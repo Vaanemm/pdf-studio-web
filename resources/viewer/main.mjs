@@ -13,6 +13,7 @@ import { commitTextBox, pasteClipboardPicture, pasteImageBlob, pickClipboardPict
 import { TEXT_LAYER_FONTS, attachAllLayers, attachLayers, clearLayers, installFonts, redrawAll } from "./layers.mjs";
 import { setupPencilUi } from "./pencil.mjs";
 import { setupPointer } from "./pointer.mjs";
+import { clearThumbnailSelection, deleteSelectedThumbnails, hasThumbnailSelection, selectAllThumbnails, setupThumbnails } from "./thumbnails.mjs";
 import { setupToolbar } from "./toolbar.mjs";
 import { activeTool, backToSelect, chooseTool } from "./tools.mjs";
 import { closeMenu, menuOpen, setupTooltips } from "./ui.mjs";
@@ -25,9 +26,9 @@ const pdfOptions = {
   disableHistory: true,
   defaultZoomValue: config.defaultZoomValue || "auto",
   sidebarViewOnLoad: config.sidebarViewOnLoad ?? 0,
-  // The layout last picked in pdf.js's ">>" menu (two-page spreads and the like); -1 leaves it to the PDF.
-  scrollModeOnLoad: pref("scrollMode", -1),
-  spreadModeOnLoad: pref("spreadMode", -1),
+  // Scroll and spread modes are remembered per open file via viewState rather than globally.
+  scrollModeOnLoad: -1,
+  spreadModeOnLoad: -1,
   // AnnotationEditorType.DISABLE (-1): this viewer has its own editing, so pdf.js's editors and their toolbar stay off.
   annotationEditorMode: -1,
   enableComment: false,
@@ -107,6 +108,7 @@ function start() {
   setupCopilot();
   setupTooltips();
   setupPointer();
+  setupThumbnails();
   setupPencilUi();
   window.addEventListener("keydown", routeKey, true);
   window.addEventListener("paste", (event) => {
@@ -165,13 +167,16 @@ function start() {
       requestAnimationFrame(centerCurrentPage);
     }
   });
-  // Only pdf.js's menu fires these, so a layout the PDF asks for is not remembered. Setting the
-  // option too keeps the layout when the document reopens this session (undoing a page operation does).
-  for (const [eventName, prefKey] of [["switchscrollmode", "scrollMode"], ["switchspreadmode", "spreadMode"]]) {
+  // Scroll and spread modes are tracked per file in view-state rather than as a global preference.
+  for (const [eventName, modeKey] of [["switchscrollmode", "scrollMode"], ["switchspreadmode", "spreadMode"]]) {
     bus.on(eventName, ({ mode }) => {
-      PDFViewerApplicationOptions.set(`${prefKey}OnLoad`, mode);
-      if (pref(prefKey) !== mode) {
-        setPref(prefKey, mode);
+      if (restoringView || !currentFilePath) {
+        return;
+      }
+      userAdjustedAfterLoad = true;
+      const vs = currentViewState();
+      if (vs) {
+        toHost({ type: "view-state", ...vs, [modeKey]: mode });
       }
     });
   }
@@ -241,7 +246,17 @@ function currentViewState() {
     scale,
     left: Number.isFinite(loc?.left) ? loc.left : null,
     top: Number.isFinite(loc?.top) ? loc.top : null,
+    scrollMode: sanitizeScrollMode(viewer.scrollMode),
+    spreadMode: sanitizeSpreadMode(viewer.spreadMode),
   };
+}
+
+function sanitizeScrollMode(mode) {
+  return Number.isInteger(mode) && mode >= 0 && mode <= 3 ? mode : null;
+}
+
+function sanitizeSpreadMode(mode) {
+  return Number.isInteger(mode) && mode >= 0 && mode <= 2 ? mode : null;
 }
 
 function sanitizeScale(scale) {
@@ -288,7 +303,7 @@ function scheduleViewStateReport() {
   }, 120);
 }
 
-async function loadDocument({ data, annotations, readOnly, page, viewState, filePath }) {
+async function loadDocument({ data, annotations, readOnly, page, viewState, filePath, keepSidebar }) {
   await Promise.race([pagesSettled, new Promise((resolve) => setTimeout(resolve, 5000))]);
   const gen = ++loadGeneration;
   restoringView = true;
@@ -297,12 +312,25 @@ async function loadDocument({ data, annotations, readOnly, page, viewState, file
   closeMenu();
   hidePeek();
   hideSelectionBar();
+  clearThumbnailSelection();
   closeCard({ discard: true });
+  const sameFile = Boolean(filePath && filePath === currentFilePath);
+  const prevSidebarView = (keepSidebar || sameFile) && pdfApp().viewsManager?.isOpen ? pdfApp().viewsManager.visibleView : 0;
   const live = currentViewState();
   const previous = viewState
-    ? { location: { pageNumber: viewState.page ?? page ?? 1, left: viewState.left ?? null, top: viewState.top ?? null }, scale: sanitizeScale(viewState.scale) }
+    ? {
+        location: { pageNumber: viewState.page ?? page ?? 1, left: viewState.left ?? null, top: viewState.top ?? null },
+        scale: sanitizeScale(viewState.scale),
+        scrollMode: sanitizeScrollMode(viewState.scrollMode),
+        spreadMode: sanitizeSpreadMode(viewState.spreadMode),
+      }
     : live
-      ? { location: { pageNumber: live.page, left: live.left, top: live.top }, scale: sanitizeScale(live.scale) }
+      ? {
+          location: { pageNumber: live.page, left: live.left, top: live.top },
+          scale: sanitizeScale(live.scale),
+          scrollMode: sanitizeScrollMode(live.scrollMode),
+          spreadMode: sanitizeSpreadMode(live.spreadMode),
+        }
       : null;
   pendingViewState = previous
     ? {
@@ -310,13 +338,18 @@ async function loadDocument({ data, annotations, readOnly, page, viewState, file
         scale: previous.scale,
         left: previous.location?.left ?? null,
         top: previous.location?.top ?? null,
+        scrollMode: previous.scrollMode,
+        spreadMode: previous.spreadMode,
       }
     : null;
   if (filePath) {
     currentFilePath = filePath;
   }
-  // Start pdf.js at the document's saved zoom so setInitialView() does not flash back to "auto".
+  // Start pdf.js at the document's saved zoom and layout so setInitialView() does not flash or leak another file's mode.
   PDFViewerApplicationOptions.set("defaultZoomValue", toDefaultZoomOption(previous?.scale));
+  PDFViewerApplicationOptions.set("scrollModeOnLoad", previous?.scrollMode ?? -1);
+  PDFViewerApplicationOptions.set("spreadModeOnLoad", previous?.spreadMode ?? -1);
+  PDFViewerApplicationOptions.set("sidebarViewOnLoad", prevSidebarView);
   // Otherwise pdf.js would offer to save changed form fields on close; saving is up to the host.
   pdfApp().pdfDocument?.annotationStorage.resetModified();
   clearLayers();
@@ -351,7 +384,17 @@ async function loadDocument({ data, annotations, readOnly, page, viewState, file
   watchFormEdits();
   attachAllLayers();
   restoreView(previous, page ?? viewState?.page);
-  lastLocation = pdfViewer()?._location ?? previous?.location ?? null;
+  if (prevSidebarView > 0) {
+    pdfApp().viewsManager?.switchView(prevSidebarView, true);
+    if (prevSidebarView === 1) {
+      requestAnimationFrame(() => pdfApp().pdfThumbnailViewer?.scrollThumbnailIntoView(pdfViewer().currentPageNumber));
+    }
+  }
+  // Sync pdf.js's ">>" menu checkmarks because _resetView() resets modes without emitting change events.
+  const viewer = pdfViewer();
+  pdfApp().eventBus.dispatch("scrollmodechanged", { source: viewer, mode: viewer.scrollMode });
+  pdfApp().eventBus.dispatch("spreadmodechanged", { source: viewer, mode: viewer.spreadMode });
+  lastLocation = viewer?._location ?? previous?.location ?? null;
   // For PDFs with unequal page sizes, pdf.js calls setInitialView a second time after pagesloaded.
   if (!pdfViewer().hasEqualPageSizes) {
     pagesLoaded.promise.then(() => {
@@ -376,8 +419,16 @@ async function loadDocument({ data, annotations, readOnly, page, viewState, file
   });
 }
 
-/** Put back the zoom and scroll position of the previous load, or go to the page the host asked for. */
+/** Put back the layout, zoom and scroll position of the previous load, or go to the page the host asked for. */
 function restoreView(previous, requestedPage) {
+  const targetScroll = sanitizeScrollMode(previous?.scrollMode);
+  if (targetScroll !== null && pdfViewer().scrollMode !== targetScroll) {
+    pdfViewer().scrollMode = targetScroll;
+  }
+  const targetSpread = sanitizeSpreadMode(previous?.spreadMode);
+  if (targetSpread !== null && pdfViewer().spreadMode !== targetSpread) {
+    pdfViewer().spreadMode = targetSpread;
+  }
   const cleanScale = sanitizeScale(previous?.scale);
   if (cleanScale) {
     pdfViewer().currentScaleValue = cleanScale;
@@ -550,6 +601,11 @@ function routeKey(event) {
     hostCommand(key === "y" || event.shiftKey ? "redo" : "undo");
     return;
   }
+  if (withModifier && key === "a" && document.activeElement?.closest?.("#viewsManager")) {
+    swallow(event);
+    selectAllThumbnails();
+    return;
+  }
   // Every other key in a field or a dialog (the signature pad) belongs to it.
   if (typing || event.target.closest?.(".pdf-dialog-backdrop")) {
     return;
@@ -600,6 +656,8 @@ function routeKey(event) {
       closeCopilot();
     } else if (cardId()) {
       closeCard({ discard: true });
+    } else if (hasThumbnailSelection()) {
+      clearThumbnailSelection();
     } else if (activeTool() !== "select") {
       backToSelect();
     } else if (model.selectedId()) {
@@ -610,8 +668,19 @@ function routeKey(event) {
     swallow(event);
     return;
   }
-  if ((event.key === "Delete" || event.key === "Backspace") && !withModifier && model.selectedId()) {
-    swallow(event);
-    deleteThread(model.selectedId());
+  if ((event.key === "Delete" || event.key === "Backspace") && !withModifier) {
+    if (model.selectedId()) {
+      swallow(event);
+      deleteThread(model.selectedId());
+    } else if (hasThumbnailSelection()) {
+      swallow(event);
+      deleteSelectedThumbnails();
+    } else {
+      const focusedThumb = document.activeElement?.closest?.("#thumbnailsView .thumbnailImageContainer[page-number]");
+      if (focusedThumb) {
+        swallow(event);
+        hostCommand("pdf-editor.deletePage", Number(focusedThumb.getAttribute("page-number")));
+      }
+    }
   }
 }

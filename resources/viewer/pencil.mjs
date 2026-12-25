@@ -11,6 +11,7 @@ import { activeTool, chooseTool, onToolChange, setToolStyle, toolStyle } from ".
 
 const PENCIL_TOOLS = [
   ["ink", "Pen", ICON.ink],
+  ["shape", "Shapes & Straight Lines", ICON.shape],
   ["highlight", "Highlighter", ICON.highlight],
   ["eraser", "Eraser", ICON.eraser],
   ["select", "Select", ICON.select],
@@ -29,11 +30,11 @@ let barEl = null;
 let widthPopEl = null;
 let imagePopEl = null;
 let lastPencilTool = pref("pencilTool", "ink");
-if (!["ink", "highlight", "eraser"].includes(lastPencilTool)) {
+if (!["ink", "shape", "highlight", "eraser"].includes(lastPencilTool)) {
   lastPencilTool = "ink";
 }
 let lastWritingTool = pref("pencilWritingTool", "ink");
-if (!["ink", "highlight"].includes(lastWritingTool)) {
+if (!["ink", "shape", "highlight"].includes(lastWritingTool)) {
   lastWritingTool = "ink";
 }
 let syncState = { dirty: false, offline: !navigator.onLine, syncing: false };
@@ -42,11 +43,11 @@ export const activePencilTool = () => lastPencilTool;
 export const previousWritingTool = () => lastWritingTool;
 
 export function setLastPencilTool(tool) {
-  if (tool === "ink" || tool === "highlight") {
+  if (tool === "ink" || tool === "shape" || tool === "highlight") {
     lastWritingTool = tool;
     setPref("pencilWritingTool", tool);
   }
-  if (["ink", "highlight", "eraser"].includes(tool) && lastPencilTool !== tool) {
+  if (["ink", "shape", "highlight", "eraser"].includes(tool) && lastPencilTool !== tool) {
     lastPencilTool = tool;
     setPref("pencilTool", tool);
     refreshBar();
@@ -63,6 +64,9 @@ function ensureOpaquePen() {
   if ((toolStyle("ink")?.opacity ?? 1) < 1) {
     setToolStyle("ink", { opacity: 1 });
   }
+  if ((toolStyle("shape")?.opacity ?? 1) < 1) {
+    setToolStyle("shape", { opacity: 1 });
+  }
 }
 
 function isTouchDevice() {
@@ -71,11 +75,22 @@ function isTouchDevice() {
 
 function currentColorTarget() {
   const active = activeTool();
-  if (active === "ink" || active === "highlight") {
+  if (active === "ink" || active === "shape" || active === "highlight") {
     return active;
   }
-  if (lastPencilTool === "ink" || lastPencilTool === "highlight") {
+  if (lastPencilTool === "ink" || lastPencilTool === "shape" || lastPencilTool === "highlight") {
     return lastPencilTool;
+  }
+  return "ink";
+}
+
+function currentWidthTarget() {
+  const active = activeTool();
+  if (active === "ink" || active === "shape") {
+    return active;
+  }
+  if (lastPencilTool === "shape") {
+    return "shape";
   }
   return "ink";
 }
@@ -205,7 +220,8 @@ function toggleWidthPopover() {
   closeImagePopover();
   if (!barEl?._widthBtn) return;
 
-  const currentWidth = Number(toolStyle("ink")?.width) || 2;
+  const widthTarget = currentWidthTarget();
+  const currentWidth = Number(toolStyle(widthTarget)?.width) || 2;
   widthPopEl = h("div", { className: "pdf-pencil-width-pop", role: "dialog", "aria-label": "Pen thickness" });
 
   const readout = h("span", { className: "pdf-pencil-width-value" }, `${currentWidth} pt`);
@@ -238,10 +254,11 @@ function toggleWidthPopover() {
 
   const applyWidth = (value) => {
     const width = Math.max(0.5, Math.min(16, Number(value) || 2));
-    setToolStyle("ink", { width, opacity: 1 });
-    if (activeTool() !== "ink") {
-      setLastPencilTool("ink");
-      chooseTool("ink");
+    const target = currentWidthTarget();
+    setToolStyle(target, { width, opacity: 1 });
+    if (activeTool() !== target) {
+      setLastPencilTool(target);
+      chooseTool(target);
     }
     slider.value = String(width);
     readout.textContent = `${width} pt`;
@@ -303,10 +320,10 @@ function mountBar() {
         }
         closeWidthPopover();
         closeImagePopover();
-        if (name === "ink") {
+        if (name === "ink" || name === "shape") {
           ensureOpaquePen();
         }
-        if (name === "ink" || name === "highlight" || name === "eraser") {
+        if (name === "ink" || name === "shape" || name === "highlight" || name === "eraser") {
           setLastPencilTool(name);
         }
         if (activeTool() !== name) {
@@ -336,7 +353,7 @@ function mountBar() {
       onmousedown: (event) => event.preventDefault(),
       onclick: () => {
         const target = currentColorTarget();
-        setToolStyle(target, { color, ...(target === "ink" && { opacity: 1 }) });
+        setToolStyle(target, { color, ...(target !== "highlight" && { opacity: 1 }) });
         if (activeTool() !== target) {
           setLastPencilTool(target);
           chooseTool(target);
@@ -355,7 +372,7 @@ function mountBar() {
   });
   const applyCustomColor = () => {
     const target = currentColorTarget();
-    setToolStyle(target, { color: customInput.value, ...(target === "ink" && { opacity: 1 }) });
+    setToolStyle(target, { color: customInput.value, ...(target !== "highlight" && { opacity: 1 }) });
     if (activeTool() !== target) {
       setLastPencilTool(target);
       chooseTool(target);
@@ -539,11 +556,12 @@ function refreshBar() {
   }
   barEl._customInput.disabled = readOnly;
 
-  const inkWidth = Number(toolStyle("ink")?.width) || 2;
+  const widthTarget = currentWidthTarget();
+  const inkWidth = Number(toolStyle(widthTarget)?.width) || 2;
   const dotPx = Math.min(18, Math.max(3, inkWidth * 1.6));
   barEl._widthDot.style.width = `${dotPx}px`;
   barEl._widthDot.style.height = `${dotPx}px`;
-  barEl._widthDot.style.backgroundColor = toolStyle("ink")?.color ?? "#000000";
+  barEl._widthDot.style.backgroundColor = toolStyle(widthTarget)?.color ?? "#000000";
   barEl._widthBtn.disabled = readOnly;
 
   barEl._saveBtn.dataset.sync = syncState.syncing ? "syncing" : syncState.offline ? "offline" : syncState.dirty ? "dirty" : "clean";
@@ -561,10 +579,10 @@ function refreshBar() {
 export function setupPencilUi() {
   ensureOpaquePen();
   onToolChange((tool) => {
-    if (tool === "ink" || tool === "highlight") {
+    if (tool === "ink" || tool === "shape" || tool === "highlight") {
       lastWritingTool = tool;
     }
-    if (["ink", "highlight", "eraser"].includes(tool)) {
+    if (["ink", "shape", "highlight", "eraser"].includes(tool)) {
       lastPencilTool = tool;
     }
     refreshBar();

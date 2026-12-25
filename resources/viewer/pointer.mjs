@@ -11,6 +11,8 @@ import { askSignature, commitTextBox, editTextBox, insertPicture, newTextBox, pi
 import { canMove, hitTest, pageAt, pageNear, preview, setHovered, toPdfPoint, topmostAt } from "./layers.mjs";
 import { activePencilTool, notifyPenSeen, previousWritingTool, setLastPencilTool } from "./pencil.mjs";
 import { cancelTextSelection, createSelectionSession, finishTextSelection, updateTextSelection } from "./selection.mjs";
+import { recognizeShape, snapLineEndpoint } from "./shapes.mjs";
+import { thumbnailContextMenu } from "./thumbnails.mjs";
 import { DRAG_TOOLS, TEXT_MARKS, activeTool, afterUse, chooseTool, fieldsFor, onToolChange, toolStyle } from "./tools.mjs";
 import { closeMenu, openMenu } from "./ui.mjs";
 
@@ -235,7 +237,7 @@ function onPointerDown(event) {
     event.preventDefault();
     if (baseTool === "hand") {
       tool = activePencilTool();
-    } else if (baseTool === "ink" || baseTool === "highlight") {
+    } else if (baseTool === "ink" || baseTool === "shape" || baseTool === "highlight") {
       setLastPencilTool(baseTool);
     }
   }
@@ -282,6 +284,23 @@ function startToolPress(event, tool, point, { isPen = false } = {}) {
     const g = { kind: "erase", page: point.page, isPen, removedIds: new Set(), trimmedInk: new Map(), capture: true };
     startGesture(event, g);
     sweepErase(g, point);
+  } else if (tool === "shape") {
+    if (!canEdit()) {
+      return;
+    }
+    startGesture(event, {
+      kind: "draw",
+      tool: "shape",
+      page: point.page,
+      origin: point,
+      points: [point.x, point.y],
+      isPen,
+      holdTimer: 0,
+      holdOrigin: { x: point.x, y: point.y },
+      snappedLine: null,
+      snappedPreview: null,
+      capture: true,
+    });
   } else if (DRAG_TOOLS.includes(tool)) {
     startGesture(event, { kind: "draw", tool, page: point.page, origin: point, points: [point.x, point.y], isPen, capture: true });
   } else if ((tool === "select" || TEXT_MARKS.includes(tool)) && !event.target.closest(".annotationLayer :is(a, input, textarea, select, button)")) {
@@ -326,7 +345,7 @@ function onPointerMove(event) {
   if (event.pointerId !== undefined && event.pointerId !== gesture.pointerId) {
     return;
   }
-  const threshold = gesture.isPen && (gesture.tool === "ink" || gesture.tool === "freehand-highlight") ? 1.5 : DRAG_PX;
+  const threshold = gesture.isPen && (gesture.tool === "ink" || gesture.tool === "shape" || gesture.tool === "freehand-highlight") ? 1.5 : DRAG_PX;
   if (!gesture.dragging && Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) < threshold) {
     return;
   }
@@ -341,6 +360,50 @@ function onPointerMove(event) {
   if (gesture.kind === "erase") {
     for (const sample of coalescedOf(event)) {
       sweepErase(gesture, toPdfPoint(gesture.page, sample.clientX, sample.clientY));
+    }
+    return;
+  }
+  if (gesture.kind === "draw" && gesture.tool === "shape") {
+    const point = toPdfPoint(gesture.page, event.clientX, event.clientY);
+    if (gesture.snappedLine) {
+      model.setDraft([snappedShapeDraft(gesture, { kind: "line", line: shapeLineCoords(gesture.snappedLine, point, event.shiftKey), shapeName: "Line" })]);
+      return;
+    }
+    if (gesture.snappedPreview && Math.hypot(point.x - gesture.holdOrigin.x, point.y - gesture.holdOrigin.y) > 3.5) {
+      gesture.snappedPreview = null;
+    }
+    if (gesture.snappedPreview) {
+      return;
+    }
+    let lastPoint;
+    const smooth = Boolean(gesture.isPen || globalThis.__PDF_STUDIO_WEB__);
+    for (const sample of coalescedOf(event)) {
+      lastPoint = toPdfPoint(gesture.page, sample.clientX, sample.clientY);
+      appendInkPoint(gesture.points, lastPoint.x, lastPoint.y, { smooth });
+    }
+    if (lastPoint) {
+      if (Math.hypot(lastPoint.x - gesture.holdOrigin.x, lastPoint.y - gesture.holdOrigin.y) > 3.5) {
+        gesture.holdOrigin = { x: lastPoint.x, y: lastPoint.y };
+        clearTimeout(gesture.holdTimer);
+        const activeGesture = gesture;
+        activeGesture.holdTimer = setTimeout(() => {
+          if (gesture !== activeGesture || activeGesture.snappedLine) {
+            return;
+          }
+          const recognized = recognizeShape(activeGesture.points);
+          if (!recognized) {
+            return;
+          }
+          if (recognized.kind === "line" && !recognized.arrow) {
+            activeGesture.snappedLine = { x1: recognized.line[0], y1: recognized.line[1] };
+            model.setDraft([snappedShapeDraft(activeGesture, recognized)]);
+          } else {
+            activeGesture.snappedPreview = recognized;
+            model.setDraft([snappedShapeDraft(activeGesture, recognized)]);
+          }
+        }, 380);
+      }
+      model.setDraft([shapeDraft(gesture, lastPoint, event.shiftKey, { skipAppend: true })]);
     }
     return;
   }
@@ -382,6 +445,41 @@ function dragBox(g, point, square) {
   return bbox([x, y, x + dx, y + dy]).map(roundPt);
 }
 
+const SUBTYPE_OF_SHAPE = { line: "Line", square: "Square", circle: "Circle", ink: "Ink" };
+
+function shapeLineCoords(snappedLine, point, constrain) {
+  let { x, y } = point;
+  const { x1, y1 } = snappedLine;
+  if (constrain) {
+    const angle = Math.round(Math.atan2(y - y1, x - x1) / (Math.PI / 4)) * (Math.PI / 4);
+    const length = Math.hypot(x - x1, y - y1);
+    return [x1, y1, x1 + length * Math.cos(angle), y1 + length * Math.sin(angle)].map(roundPt);
+  }
+  return snapLineEndpoint(x1, y1, x, y);
+}
+
+function shapeModelFields(page, recognized) {
+  const style = fieldsFor("shape");
+  const { shapeName: _name, ...shapeData } = recognized;
+  const base = {
+    page,
+    color: style.color,
+    width: style.width,
+    opacity: style.opacity ?? 1,
+    kind: recognized.kind,
+    subtype: SUBTYPE_OF_SHAPE[recognized.kind] ?? "Ink",
+    ...shapeData,
+  };
+  if (recognized.kind === "line") {
+    base.rect = bbox(recognized.line);
+  }
+  return base;
+}
+
+function snappedShapeDraft(g, recognized) {
+  return { ...model.create(shapeModelFields(g.page, recognized)), id: "pdf-drawing-draft" };
+}
+
 /** The drawing in progress as a draft annotation; each call adds `point` to a pen stroke, and `constrain` (Shift) snaps lines to 45° steps. */
 function shapeDraft(g, point, constrain, { skipAppend = false, finalSmooth = false } = {}) {
   const smooth = Boolean(g.isPen || globalThis.__PDF_STUDIO_WEB__);
@@ -397,8 +495,8 @@ function shapeDraft(g, point, constrain, { skipAppend = false, finalSmooth = fal
     return { ...base, ink: [pts], rect: bbox(pts) };
   }
   const fields = fieldsFor(g.tool);
-  const base = { ...model.create({ ...fields, page: g.page, ...(g.tool === "ink" && { opacity: 1 }) }), id: "pdf-drawing-draft" };
-  if (g.tool === "ink") {
+  const base = { ...model.create({ ...fields, page: g.page, ...((g.tool === "ink" || g.tool === "shape") && { opacity: 1 }) }), id: "pdf-drawing-draft" };
+  if (g.tool === "ink" || g.tool === "shape") {
     if (!skipAppend) {
       appendInkPoint(g.points, point.x, point.y, { smooth });
     }
@@ -520,6 +618,38 @@ function onPointerUp(event) {
 }
 
 function commitDrawing(g, point, constrain) {
+  if (g.holdTimer) {
+    clearTimeout(g.holdTimer);
+    g.holdTimer = 0;
+  }
+  if (g.tool === "shape") {
+    model.setDraft([]);
+    if (!g.dragging) {
+      return;
+    }
+    let recognized = null;
+    if (g.snappedLine) {
+      const line = shapeLineCoords(g.snappedLine, point, constrain);
+      if (Math.hypot(line[2] - line[0], line[3] - line[1]) >= 3) {
+        recognized = { kind: "line", line, shapeName: "Line" };
+      }
+    } else if (g.snappedPreview) {
+      recognized = g.snappedPreview;
+    } else {
+      appendInkPoint(g.points, point.x, point.y, { smooth: false });
+      recognized = recognizeShape(g.points);
+    }
+    if (!recognized) {
+      return;
+    }
+    const a = model.create(shapeModelFields(g.page, recognized));
+    model.add([a], `Add ${recognized.shapeName || "Shape"}`);
+    inkRun = null;
+    if (!g.isPen) {
+      afterCreate(a);
+    }
+    return;
+  }
   let draft;
   if (g.dragging) {
     if ((g.tool === "ink" || g.tool === "freehand-highlight") && (g.isPen || globalThis.__PDF_STUDIO_WEB__)) {
@@ -610,6 +740,10 @@ function cancelGesture(event) {
   }
   if (event?.pointerId !== undefined && event.pointerId !== gesture.pointerId) {
     return;
+  }
+  if (gesture.holdTimer) {
+    clearTimeout(gesture.holdTimer);
+    gesture.holdTimer = 0;
   }
   if (gesture.kind === "text-select") {
     cancelTextSelection(gesture.selSession);
@@ -708,6 +842,13 @@ function onContextMenu(event) {
   hidePeek();
   closeMenu();
   hideSelectionBar();
+  if (target.closest?.("#thumbnailsView")) {
+    const items = thumbnailContextMenu(target);
+    if (items?.length) {
+      openMenu(items, x, y);
+    }
+    return;
+  }
   // Snapshot the selection now; the browser may clear it before a menu item is picked.
   const selection = snapshotSelection();
   const id = noteIconOf(target)?.dataset.id ?? target.closest?.(".pdf-card")?.dataset.id ?? (target.closest?.(".pdf-popup") ? cardId() : null);
