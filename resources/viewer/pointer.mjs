@@ -6,12 +6,12 @@ import * as model from "./annotations.mjs";
 import { cardId, closeCard, hidePeek, openCard, queuePeek } from "./card.mjs";
 import { hasSelection, hideObjectBar, hideSelectionBar, markSelection, openThreadMenu, selectionMenu, showObjectBar, showSelectionBar, snapshotSelection, startNote } from "./commands.mjs";
 import { hostCommand, isTextInput, nameOf, pdfViewer } from "./core.mjs";
-import { bbox, fitBox, markStrokes, moveBy, outlinePoints, polylineDistance, roundPt } from "./geometry.mjs";
+import { bbox, fitBox, inQuads, markStrokes, moveBy, outlinePoints, polylineDistance, roundPt } from "./geometry.mjs";
 import { askSignature, commitTextBox, editTextBox, insertPicture, newTextBox, pictureAt, signatureAt, storedSignature } from "./insert.mjs";
 import { canMove, hitTest, pageAt, pageNear, preview, setHovered, toPdfPoint, topmostAt } from "./layers.mjs";
-import { activePencilTool, notifyPenSeen, setLastPencilTool } from "./pencil.mjs";
+import { activePencilTool, notifyPenSeen, previousWritingTool, setLastPencilTool } from "./pencil.mjs";
 import { cancelTextSelection, createSelectionSession, finishTextSelection, updateTextSelection } from "./selection.mjs";
-import { DRAG_TOOLS, TEXT_MARKS, activeTool, afterUse, fieldsFor, onToolChange, toolStyle } from "./tools.mjs";
+import { DRAG_TOOLS, TEXT_MARKS, activeTool, afterUse, chooseTool, fieldsFor, onToolChange, toolStyle } from "./tools.mjs";
 import { closeMenu, openMenu } from "./ui.mjs";
 
 /** CSS pixels a press must travel to become a drag; also how far apart a double click may land. */
@@ -102,11 +102,20 @@ function startGesture(event, fields) {
   if (fields.capture) {
     event.preventDefault();
     event.stopPropagation();
-    scroller().setPointerCapture(event.pointerId);
+    try {
+      scroller().setPointerCapture(event.pointerId);
+    } catch {
+      // Safari may reject capture for synthetic/cancelled pointers; document listeners still track the drag.
+    }
   }
 }
 
 const ERASABLE_KINDS = new Set(["ink", "highlight", "underline", "strikeout", "squiggly", "line", "square", "circle"]);
+
+const coalescedOf = (event) => {
+  const list = event.getCoalescedEvents?.();
+  return list?.length ? list : [event];
+};
 
 /** Add a point to an ink stroke, dropping tiny jitter (< 0.4 pt). */
 function appendInkPoint(points, x, y) {
@@ -143,7 +152,7 @@ function sweepErase(g, point) {
           preview(a.id, { ink: remaining, rect: bbox(remaining.flat()) });
         }
       }
-    } else if (hitTest(a, point.x, point.y, radius)) {
+    } else if (TEXT_MARKS.includes(a.kind) ? inQuads(point.x, point.y, a.quads ?? [], radius) : hitTest(a, point.x, point.y, radius)) {
       g.removedIds.add(a.id);
       preview(a.id, { opacity: 0.12 });
     }
@@ -180,8 +189,23 @@ function onPointerDown(event) {
   }
   hidePeek();
   const baseTool = activeTool();
-  // Fingers never draw, erase, or drag-highlight — keep touch strictly for scrolling, pinch-zoom, and note taps.
+  // Fingers keep touch strictly for scrolling, pinch-zoom, note taps, and placing Text Box / Image when selected.
   if (isTouch) {
+    if (baseTool === "image" && canEdit()) {
+      const point = pageAt(event.clientX, event.clientY);
+      if (point) {
+        event.preventDefault();
+        stamp("image", point);
+      }
+      return;
+    }
+    if (baseTool === "freetext" && canEdit()) {
+      const point = pageAt(event.clientX, event.clientY);
+      if (point) {
+        startGesture(event, { kind: "touch-textbox", page: point.page, origin: point, capture: false });
+      }
+      return;
+    }
     const icon = noteIconOf(target);
     if (icon) {
       const a = model.find(icon.dataset.id);
@@ -194,13 +218,13 @@ function onPointerDown(event) {
   if (baseTool === "hand" && !isPen) {
     return;
   }
-  // Apple Pencil always drives the tool (never scrolls).
+  // Apple Pencil always drives the tool (never scrolls); in Hand mode it falls back to the last Pencil tool.
   let tool = baseTool;
   if (isPen) {
     event.preventDefault();
-    if (baseTool === "select" || baseTool === "hand") {
+    if (baseTool === "hand") {
       tool = activePencilTool();
-    } else if (baseTool === "ink" || baseTool === "highlight" || baseTool === "eraser") {
+    } else if (baseTool === "ink" || baseTool === "highlight") {
       setLastPencilTool(baseTool);
     }
   }
@@ -244,9 +268,9 @@ function startToolPress(event, tool, point, { isPen = false } = {}) {
     if (!canEdit()) {
       return;
     }
-    const g = { kind: "erase", page: point.page, removedIds: new Set(), trimmedInk: new Map(), capture: true };
-    sweepErase(g, point);
+    const g = { kind: "erase", page: point.page, isPen, removedIds: new Set(), trimmedInk: new Map(), capture: true };
     startGesture(event, g);
+    sweepErase(g, point);
   } else if (DRAG_TOOLS.includes(tool)) {
     startGesture(event, { kind: "draw", tool, page: point.page, origin: point, points: [point.x, point.y], isPen, capture: true });
   } else if ((tool === "select" || TEXT_MARKS.includes(tool)) && !event.target.closest(".annotationLayer :is(a, input, textarea, select, button)")) {
@@ -288,26 +312,30 @@ function onPointerMove(event) {
     queueHover(event);
     return;
   }
+  if (event.pointerId !== undefined && event.pointerId !== gesture.pointerId) {
+    return;
+  }
   const threshold = gesture.isPen && (gesture.tool === "ink" || gesture.tool === "freehand-highlight") ? 1.5 : DRAG_PX;
   if (!gesture.dragging && Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) < threshold) {
     return;
   }
   gesture.dragging = true;
+  if (gesture.kind === "touch-textbox") {
+    return;
+  }
   if (gesture.kind === "text-select") {
     updateTextSelection(gesture.selSession, event.clientX, event.clientY);
     return;
   }
   if (gesture.kind === "erase") {
-    const samples = event.getCoalescedEvents?.() ?? [event];
-    for (const sample of samples) {
+    for (const sample of coalescedOf(event)) {
       sweepErase(gesture, toPdfPoint(gesture.page, sample.clientX, sample.clientY));
     }
     return;
   }
   if (gesture.kind === "draw" && (gesture.tool === "ink" || gesture.tool === "freehand-highlight")) {
-    const samples = event.getCoalescedEvents?.() ?? [event];
     let lastPoint;
-    for (const sample of samples) {
+    for (const sample of coalescedOf(event)) {
       lastPoint = toPdfPoint(gesture.page, sample.clientX, sample.clientY);
       appendInkPoint(gesture.points, lastPoint.x, lastPoint.y);
     }
@@ -397,14 +425,23 @@ function resized(g, a, point, constrain) {
 // --- Release and clicks ------------------------------------------------------------------
 
 function onPointerUp(event) {
+  if (gesture && event.pointerId !== undefined && event.pointerId !== gesture.pointerId) {
+    return;
+  }
   const done = gesture;
   gesture = null;
   if (!done) {
     afterTextSelect(event);
     return;
   }
-  if (done.capture && scroller().hasPointerCapture(done.pointerId)) {
-    scroller().releasePointerCapture(done.pointerId);
+  if (done.capture) {
+    try {
+      if (scroller().hasPointerCapture(done.pointerId)) {
+        scroller().releasePointerCapture(done.pointerId);
+      }
+    } catch {
+      // ignore if capture was already dropped by Safari
+    }
   }
   const point = toPdfPoint(done.page, event.clientX, event.clientY);
   if (done.kind === "move" || done.kind === "resize") {
@@ -432,6 +469,19 @@ function onPointerUp(event) {
     }
     if (changes.length) {
       model.patchMany(changes, "Erase");
+    }
+    // After erasing with Apple Pencil, automatically switch back to whichever writing tool was used before (Pen or Highlighter).
+    if (done.isPen) {
+      const back = previousWritingTool();
+      setLastPencilTool(back);
+      if (activeTool() !== back) {
+        chooseTool(back);
+      }
+    }
+  } else if (done.kind === "touch-textbox") {
+    if (!done.dragging) {
+      afterUse();
+      newTextBox(done.page, done.origin.x, done.origin.y);
     }
   } else if (done.kind === "textbox") {
     // Open a text box at the press; a drag wider than 20 pt also sets its width.
@@ -530,21 +580,25 @@ function afterTextSelect(event, { captured = false, tool = activeTool() } = {}) 
 }
 
 /** pointercancel: drop whatever the gesture was previewing, committing nothing. */
-function cancelGesture() {
-  if (gesture) {
-    if (gesture.kind === "text-select") {
-      cancelTextSelection(gesture.selSession);
-    }
-    if (gesture.kind === "erase") {
-      clearErasePreviews(gesture);
-    }
-    if (gesture.id) {
-      preview(gesture.id, null);
-    }
-    // Gesture drafts have "pdf-" ids; a draft note or comment being written stays.
-    model.setDraft(model.drafts().filter((a) => !a.id.startsWith("pdf-")));
-    gesture = null;
+function cancelGesture(event) {
+  if (!gesture) {
+    return;
   }
+  if (event?.pointerId !== undefined && event.pointerId !== gesture.pointerId) {
+    return;
+  }
+  if (gesture.kind === "text-select") {
+    cancelTextSelection(gesture.selSession);
+  }
+  if (gesture.kind === "erase") {
+    clearErasePreviews(gesture);
+  }
+  if (gesture.id) {
+    preview(gesture.id, null);
+  }
+  // Gesture drafts have "pdf-" ids; a draft note or comment being written stays.
+  model.setDraft(model.drafts().filter((a) => !a.id.startsWith("pdf-")));
+  gesture = null;
 }
 
 /** Clicks pair into double clicks here, not via `dblclick`: the first click often redraws the page and the browser then never sends one. */

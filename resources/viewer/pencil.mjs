@@ -6,6 +6,7 @@
  */
 import * as model from "./annotations.mjs";
 import { ICON, PALETTES, h, hostCommand, iconNode, pref, setPref } from "./core.mjs";
+import { pickPicture } from "./insert.mjs";
 import { activeTool, chooseTool, onToolChange, setToolStyle, toolStyle } from "./tools.mjs";
 
 const PENCIL_TOOLS = [
@@ -13,6 +14,8 @@ const PENCIL_TOOLS = [
   ["highlight", "Highlighter", ICON.highlight],
   ["eraser", "Eraser", ICON.eraser],
   ["select", "Select", ICON.select],
+  ["freetext", "Text Box", ICON.freetext],
+  ["image", "Add Image", ICON.image],
 ];
 
 const PEN_COLORS = [
@@ -28,11 +31,20 @@ let lastPencilTool = pref("pencilTool", "ink");
 if (!["ink", "highlight", "eraser"].includes(lastPencilTool)) {
   lastPencilTool = "ink";
 }
+let lastWritingTool = pref("pencilWritingTool", "ink");
+if (!["ink", "highlight"].includes(lastWritingTool)) {
+  lastWritingTool = "ink";
+}
 let syncState = { dirty: false, offline: !navigator.onLine, syncing: false };
 
 export const activePencilTool = () => lastPencilTool;
+export const previousWritingTool = () => lastWritingTool;
 
 export function setLastPencilTool(tool) {
+  if (tool === "ink" || tool === "highlight") {
+    lastWritingTool = tool;
+    setPref("pencilWritingTool", tool);
+  }
   if (["ink", "highlight", "eraser"].includes(tool) && lastPencilTool !== tool) {
     lastPencilTool = tool;
     setPref("pencilTool", tool);
@@ -158,13 +170,24 @@ function mountBar() {
       title: label,
       "aria-label": label,
       dataset: { tool: name },
-      onpointerdown: (event) => event.preventDefault(),
-      onclick: () => {
+      onmousedown: (event) => event.preventDefault(),
+      onclick: async () => {
         closeWidthPopover();
+        if (name === "image") {
+          const ok = await pickPicture();
+          if (ok) {
+            if (activeTool() !== "image") {
+              chooseTool("image");
+            }
+            window.dispatchEvent(new CustomEvent("ps:toast", { detail: { message: "Tap page to place image" } }));
+          }
+          refreshBar();
+          return;
+        }
         if (name === "ink") {
           ensureOpaquePen();
         }
-        if (name !== "select") {
+        if (name === "ink" || name === "highlight" || name === "eraser") {
           setLastPencilTool(name);
         }
         if (activeTool() !== name) {
@@ -187,7 +210,7 @@ function mountBar() {
       "aria-label": `${name} color`,
       dataset: { color: color.toUpperCase() },
       style: { backgroundColor: color },
-      onpointerdown: (event) => event.preventDefault(),
+      onmousedown: (event) => event.preventDefault(),
       onclick: () => {
         const target = currentColorTarget();
         setToolStyle(target, { color, ...(target === "ink" && { opacity: 1 }) });
@@ -238,7 +261,7 @@ function mountBar() {
       "aria-label": "Pen thickness",
       "aria-haspopup": "dialog",
       "aria-expanded": "false",
-      onpointerdown: (event) => event.preventDefault(),
+      onmousedown: (event) => event.preventDefault(),
       onclick: () => toggleWidthPopover(),
     },
     widthDot,
@@ -252,7 +275,7 @@ function mountBar() {
     className: "pdf-pencil-btn",
     title: "Undo",
     "aria-label": "Undo",
-    onpointerdown: (event) => event.preventDefault(),
+    onmousedown: (event) => event.preventDefault(),
     onclick: () => hostCommand("undo"),
   });
   const redoBtn = iconNode("button", ICON.redo, {
@@ -260,7 +283,7 @@ function mountBar() {
     className: "pdf-pencil-btn",
     title: "Redo",
     "aria-label": "Redo",
-    onpointerdown: (event) => event.preventDefault(),
+    onmousedown: (event) => event.preventDefault(),
     onclick: () => hostCommand("redo"),
   });
   const saveDot = h("span", { className: "pdf-pencil-dot", "aria-hidden": "true" });
@@ -269,7 +292,7 @@ function mountBar() {
     className: "pdf-pencil-btn pdf-pencil-save",
     title: "Save / Sync",
     "aria-label": "Save and sync",
-    onpointerdown: (event) => event.preventDefault(),
+    onmousedown: (event) => event.preventDefault(),
     onclick: () => hostCommand("workbench.action.files.save"),
   });
   saveBtn.append(saveDot);
@@ -335,7 +358,7 @@ function refreshBar() {
   const readOnly = Boolean(model.readOnlyReason());
   for (const [name, btn] of barEl._toolButtons) {
     const isCurrent = active === name;
-    const isArmed = active === "select" && name === lastPencilTool && name !== "select";
+    const isArmed = active === "hand" && name === lastPencilTool;
     btn.classList.toggle("active", isCurrent);
     btn.classList.toggle("armed", isArmed);
     btn.setAttribute("aria-pressed", String(isCurrent));
@@ -381,6 +404,9 @@ function refreshBar() {
 export function setupPencilUi() {
   ensureOpaquePen();
   onToolChange((tool) => {
+    if (tool === "ink" || tool === "highlight") {
+      lastWritingTool = tool;
+    }
     if (["ink", "highlight", "eraser"].includes(tool)) {
       lastPencilTool = tool;
     }
