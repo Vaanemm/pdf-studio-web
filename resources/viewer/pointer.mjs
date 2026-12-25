@@ -51,6 +51,17 @@ const canEdit = () => !model.readOnlyReason();
 
 export function setupPointer() {
   const container = scroller();
+  // On iPadOS Safari, prevent Apple Pencil (touchType === "stylus") from initiating scrolling while
+  // letting bare fingers (touchType === "direct") scroll and pinch-zoom freely.
+  const hasStylusTouch = (event) =>
+    [...(event.changedTouches ?? []), ...(event.touches ?? [])].some((t) => t.touchType === "stylus");
+  const blockStylusScroll = (event) => {
+    if (hasStylusTouch(event) && !event.target?.closest?.(".pdf-textbox-editor, .pdf-pencil-bar, .pdf-pencil-width-pop")) {
+      event.preventDefault();
+    }
+  };
+  container.addEventListener("touchstart", blockStylusScroll, { passive: false, capture: true });
+  container.addEventListener("touchmove", blockStylusScroll, { passive: false, capture: true });
   container.addEventListener("pointerdown", (event) => {
     // A press inside the text box being edited just moves its caret; anywhere else commits the box first.
     if (!event.target.closest?.(".pdf-textbox-editor")) {
@@ -169,17 +180,24 @@ function onPointerDown(event) {
   }
   hidePeek();
   const baseTool = activeTool();
-  // Touch fingers always scroll & pinch-zoom when a drawing, erasing, or text-marking tool is active.
-  if (isTouch && (baseTool === "eraser" || TEXT_MARKS.includes(baseTool) || DRAG_TOOLS.includes(baseTool))) {
+  // Fingers never draw, erase, or drag-highlight — keep touch strictly for scrolling, pinch-zoom, and note taps.
+  if (isTouch) {
+    const icon = noteIconOf(target);
+    if (icon) {
+      const a = model.find(icon.dataset.id);
+      const origin = toPdfPoint(a.page, event.clientX, event.clientY);
+      startGesture(event, { kind: "click", id: a.id, page: a.page, origin, clickAction: "toggle-card", cardWasOpen: cardId() === a.id, capture: false });
+    }
     return;
   }
   // With the hand tool (non-pen), the press belongs to pdf.js, which pans the document.
   if (baseTool === "hand" && !isPen) {
     return;
   }
-  // Apple Pencil automatically acts as the last-used Pencil tool when the viewer is in Select or Hand mode.
+  // Apple Pencil always drives the tool (never scrolls).
   let tool = baseTool;
   if (isPen) {
+    event.preventDefault();
     if (baseTool === "select" || baseTool === "hand") {
       tool = activePencilTool();
     } else if (baseTool === "ink" || baseTool === "highlight" || baseTool === "eraser") {
@@ -270,7 +288,8 @@ function onPointerMove(event) {
     queueHover(event);
     return;
   }
-  if (!gesture.dragging && Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) < DRAG_PX) {
+  const threshold = gesture.isPen && (gesture.tool === "ink" || gesture.tool === "freehand-highlight") ? 1.5 : DRAG_PX;
+  if (!gesture.dragging && Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) < threshold) {
     return;
   }
   gesture.dragging = true;
@@ -336,7 +355,7 @@ function shapeDraft(g, point, constrain, { skipAppend = false } = {}) {
     return { ...base, ink: [[...g.points]], rect: bbox(g.points) };
   }
   const fields = fieldsFor(g.tool);
-  const base = { ...model.create({ ...fields, page: g.page }), id: "pdf-drawing-draft" };
+  const base = { ...model.create({ ...fields, page: g.page, ...(g.tool === "ink" && { opacity: 1 }) }), id: "pdf-drawing-draft" };
   if (g.tool === "ink") {
     if (!skipAppend) {
       appendInkPoint(g.points, point.x, point.y);

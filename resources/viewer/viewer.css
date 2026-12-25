@@ -81,10 +81,20 @@ body {
 /* Multiply blending, as in the highlight appearance written to the PDF: the text stays legible. */
 .pdfViewer .page > .pdf-markup-layer {
   mix-blend-mode: multiply;
+  z-index: 10;
+}
+
+.pdfViewer .page > .pdf-draw-layer {
+  z-index: 15;
 }
 
 .pdf-draft {
   opacity: 0.7;
+}
+
+/* Pen ink strokes stay 100% opaque even while actively being drawn. */
+.pdfViewer .page > .pdf-draw-layer .pdf-draft {
+  opacity: 1;
 }
 
 .pdfViewer .page > .pdf-ui-layer {
@@ -342,30 +352,35 @@ button.pdf-status-pill:hover {
   user-select: none;
 }
 
-/* --- Floating Apple Pencil / touch pill bar (iPad & pen devices) -------------------- */
+/* --- Floating Apple Pencil / touch pill bar (top-docked for iPad & pen devices) ------- */
 
 .pdf-pencil-bar {
   position: fixed;
   left: 50%;
-  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  top: calc(40px + env(safe-area-inset-top, 0px));
+  bottom: auto;
   transform: translateX(-50%);
   z-index: 950;
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 6px 8px;
+  padding: 5px 8px;
   border-radius: 999px;
   border: 1px solid light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.16));
-  background: light-dark(rgba(255, 255, 255, 0.86), rgba(34, 34, 38, 0.86));
+  background: light-dark(rgba(255, 255, 255, 0.9), rgba(34, 34, 38, 0.9));
   color: light-dark(#1d1d1f, #f2f2f7);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22), 0 1px 4px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2), 0 1px 4px rgba(0, 0, 0, 0.1);
   backdrop-filter: blur(18px) saturate(180%);
   -webkit-backdrop-filter: blur(18px) saturate(180%);
   touch-action: manipulation;
   user-select: none;
   -webkit-user-select: none;
-  max-width: calc(100vw - 24px);
+  max-width: calc(100vw - 16px);
   overflow-x: auto;
+}
+
+body.pdf-studio-minimal .pdf-pencil-bar {
+  top: calc(10px + env(safe-area-inset-top, 0px));
 }
 
 .pdf-pencil-btn {
@@ -430,6 +445,112 @@ button.pdf-status-pill:hover {
 .pdf-pencil-swatch.active {
   transform: scale(1.16);
   box-shadow: 0 0 0 2px light-dark(#fff, #222), 0 0 0 4px light-dark(#0066ff, #0a84ff);
+}
+
+.pdf-pencil-swatch.custom {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: conic-gradient(#ff453a, #ffd60a, #30d158, #409cff, #af52de, #ff453a);
+  border: 2px solid light-dark(rgba(255, 255, 255, 0.9), rgba(44, 44, 46, 0.9));
+  overflow: hidden;
+}
+
+.pdf-pencil-custom-inner {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--pdf-custom-swatch, #fff);
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.9);
+  pointer-events: none;
+}
+
+.pdf-pencil-custom-input {
+  position: absolute;
+  inset: -4px;
+  width: calc(100% + 8px);
+  height: calc(100% + 8px);
+  opacity: 0;
+  cursor: pointer;
+  border: none;
+  padding: 0;
+}
+
+.pdf-pencil-width-dot {
+  display: block;
+  border-radius: 50%;
+  background: currentColor;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  transition: width 100ms ease, height 100ms ease;
+}
+
+.pdf-pencil-width-pop {
+  position: fixed;
+  z-index: 960;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 240px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.16));
+  background: light-dark(rgba(255, 255, 255, 0.96), rgba(34, 34, 38, 0.96));
+  color: light-dark(#1d1d1f, #f2f2f7);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  font: 12px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+}
+
+.pdf-pencil-width-chips {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.pdf-pencil-width-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.14));
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.pdf-pencil-width-chip > span {
+  display: block;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.pdf-pencil-width-chip.active {
+  border-color: light-dark(#0066ff, #0a84ff);
+  background: light-dark(rgba(0, 102, 255, 0.12), rgba(10, 132, 255, 0.24));
+}
+
+.pdf-pencil-width-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pdf-pencil-width-slider {
+  flex: 1;
+  margin: 0;
+}
+
+.pdf-pencil-width-value {
+  min-width: 38px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
 }
 
 .pdf-pencil-dot {

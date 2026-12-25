@@ -1,8 +1,8 @@
 /**
  * Touch & Apple Pencil floating pill toolbar for iPad (and any pen device).
- * Appears automatically on touch/tablet devices or the first time a stylus (`pointerType === "pen"`)
- * touches the page, keeping Pen, Highlighter, Eraser, Select, colors, Undo/Redo, Sync, and
- * Files/Workspaces one tap away while keeping fingers free for scroll & pinch-zoom.
+ * Docked at the top of the viewport, keeping Pen (100% opaque, variable thickness), Highlighter,
+ * Eraser, Select, Black + preset + custom colors, Undo/Redo, Sync, and Files/Workspaces one tap away
+ * while leaving fingers free for scrolling and pinch-zooming.
  */
 import * as model from "./annotations.mjs";
 import { ICON, PALETTES, h, hostCommand, iconNode, pref, setPref } from "./core.mjs";
@@ -15,7 +15,15 @@ const PENCIL_TOOLS = [
   ["select", "Select", ICON.select],
 ];
 
+const PEN_COLORS = [
+  { name: "Black", color: "#000000" },
+  ...PALETTES.markup,
+];
+
+const PEN_WIDTHS = [1, 2, 3, 5, 8, 12];
+
 let barEl = null;
+let widthPopEl = null;
 let lastPencilTool = pref("pencilTool", "ink");
 if (!["ink", "highlight", "eraser"].includes(lastPencilTool)) {
   lastPencilTool = "ink";
@@ -38,6 +46,12 @@ export function notifyPenSeen() {
   }
 }
 
+function ensureOpaquePen() {
+  if ((toolStyle("ink")?.opacity ?? 1) < 1) {
+    setToolStyle("ink", { opacity: 1 });
+  }
+}
+
 function isTouchDevice() {
   return Boolean(window.matchMedia?.("(pointer: coarse)")?.matches || navigator.maxTouchPoints > 1);
 }
@@ -53,10 +67,87 @@ function currentColorTarget() {
   return "ink";
 }
 
+function closeWidthPopover() {
+  widthPopEl?.remove();
+  widthPopEl = null;
+  barEl?._widthBtn?.setAttribute("aria-expanded", "false");
+}
+
+function toggleWidthPopover() {
+  if (widthPopEl) {
+    closeWidthPopover();
+    return;
+  }
+  if (!barEl?._widthBtn) return;
+
+  const currentWidth = Number(toolStyle("ink")?.width) || 2;
+  widthPopEl = h("div", { className: "pdf-pencil-width-pop", role: "dialog", "aria-label": "Pen thickness" });
+
+  const readout = h("span", { className: "pdf-pencil-width-value" }, `${currentWidth} pt`);
+  const slider = h("input", {
+    type: "range",
+    className: "pdf-pencil-width-slider",
+    min: "0.5",
+    max: "16",
+    step: "0.5",
+    value: String(currentWidth),
+    "aria-label": "Pen thickness slider",
+  });
+
+  const chips = PEN_WIDTHS.map((w) => {
+    const dotSize = Math.min(18, Math.max(3, w * 1.4));
+    const btn = h(
+      "button",
+      {
+        type: "button",
+        className: `pdf-pencil-width-chip${Math.abs(w - currentWidth) < 0.05 ? " active" : ""}`,
+        title: `${w} pt`,
+        "aria-label": `${w} pt`,
+        onclick: () => applyWidth(w),
+      },
+      h("span", { style: { width: `${dotSize}px`, height: `${dotSize}px` } }),
+    );
+    btn.dataset.width = String(w);
+    return btn;
+  });
+
+  const applyWidth = (value) => {
+    const width = Math.max(0.5, Math.min(16, Number(value) || 2));
+    setToolStyle("ink", { width, opacity: 1 });
+    if (activeTool() !== "ink") {
+      setLastPencilTool("ink");
+      chooseTool("ink");
+    }
+    slider.value = String(width);
+    readout.textContent = `${width} pt`;
+    for (const chip of chips) {
+      chip.classList.toggle("active", Math.abs(Number(chip.dataset.width) - width) < 0.05);
+    }
+    refreshBar();
+  };
+
+  slider.addEventListener("input", () => applyWidth(slider.value));
+
+  widthPopEl.append(
+    h("div", { className: "pdf-pencil-width-chips" }, ...chips),
+    h("div", { className: "pdf-pencil-width-row" }, slider, readout),
+  );
+
+  const btnRect = barEl._widthBtn.getBoundingClientRect();
+  const barRect = barEl.getBoundingClientRect();
+  document.body.append(widthPopEl);
+  const popRect = widthPopEl.getBoundingClientRect();
+  const left = Math.max(8, Math.min(btnRect.left + btnRect.width / 2 - popRect.width / 2, window.innerWidth - popRect.width - 8));
+  widthPopEl.style.left = `${left}px`;
+  widthPopEl.style.top = `${barRect.bottom + 8}px`;
+  barEl._widthBtn.setAttribute("aria-expanded", "true");
+}
+
 function mountBar() {
   if (barEl) {
     return;
   }
+  ensureOpaquePen();
   barEl = h("div", { className: "pdf-pencil-bar", role: "toolbar", "aria-label": "Apple Pencil tools" });
   const toolButtons = new Map();
 
@@ -69,6 +160,10 @@ function mountBar() {
       dataset: { tool: name },
       onpointerdown: (event) => event.preventDefault(),
       onclick: () => {
+        closeWidthPopover();
+        if (name === "ink") {
+          ensureOpaquePen();
+        }
         if (name !== "select") {
           setLastPencilTool(name);
         }
@@ -84,7 +179,7 @@ function mountBar() {
 
   barEl.append(h("div", { className: "pdf-pencil-sep" }));
 
-  const swatches = PALETTES.markup.map(({ name, color }) =>
+  const swatches = PEN_COLORS.map(({ name, color }) =>
     h("button", {
       type: "button",
       className: "pdf-pencil-swatch",
@@ -95,7 +190,7 @@ function mountBar() {
       onpointerdown: (event) => event.preventDefault(),
       onclick: () => {
         const target = currentColorTarget();
-        setToolStyle(target, { color });
+        setToolStyle(target, { color, ...(target === "ink" && { opacity: 1 }) });
         if (activeTool() !== target) {
           setLastPencilTool(target);
           chooseTool(target);
@@ -104,7 +199,51 @@ function mountBar() {
       },
     }),
   );
-  barEl.append(...swatches);
+
+  // Custom color picker swatch — do NOT preventDefault on pointerdown so iPadOS opens the native picker.
+  const customInput = h("input", {
+    type: "color",
+    className: "pdf-pencil-custom-input",
+    "aria-label": "Choose any color",
+    value: toolStyle(currentColorTarget())?.color ?? "#000000",
+  });
+  const applyCustomColor = () => {
+    const target = currentColorTarget();
+    setToolStyle(target, { color: customInput.value, ...(target === "ink" && { opacity: 1 }) });
+    if (activeTool() !== target) {
+      setLastPencilTool(target);
+      chooseTool(target);
+    }
+    refreshBar();
+  };
+  customInput.addEventListener("input", applyCustomColor);
+  customInput.addEventListener("change", applyCustomColor);
+  const customSwatch = h(
+    "div",
+    { className: "pdf-pencil-swatch custom", title: "Custom color" },
+    h("span", { className: "pdf-pencil-custom-inner", "aria-hidden": "true" }),
+    customInput,
+  );
+
+  barEl.append(...swatches, customSwatch);
+
+  // Pen thickness button (opens popover directly below the top bar)
+  const widthDot = h("span", { className: "pdf-pencil-width-dot", "aria-hidden": "true" });
+  const widthBtn = h(
+    "button",
+    {
+      type: "button",
+      className: "pdf-pencil-btn pdf-pencil-width-btn",
+      title: "Pen thickness",
+      "aria-label": "Pen thickness",
+      "aria-haspopup": "dialog",
+      "aria-expanded": "false",
+      onpointerdown: (event) => event.preventDefault(),
+      onclick: () => toggleWidthPopover(),
+    },
+    widthDot,
+  );
+  barEl.append(h("div", { className: "pdf-pencil-sep" }), widthBtn);
 
   barEl.append(h("div", { className: "pdf-pencil-sep" }));
 
@@ -163,10 +302,28 @@ function mountBar() {
   barEl.append(undoBtn, redoBtn, saveBtn, filesBtn);
   barEl._toolButtons = toolButtons;
   barEl._swatches = swatches;
+  barEl._customSwatch = customSwatch;
+  barEl._customInput = customInput;
+  barEl._widthBtn = widthBtn;
+  barEl._widthDot = widthDot;
   barEl._saveBtn = saveBtn;
   barEl._saveDot = saveDot;
 
   document.body.append(barEl);
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (widthPopEl && !widthPopEl.contains(event.target) && !widthBtn.contains(event.target)) {
+        closeWidthPopover();
+      }
+    },
+    true,
+  );
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && widthPopEl) {
+      closeWidthPopover();
+    }
+  });
   refreshBar();
 }
 
@@ -187,11 +344,28 @@ function refreshBar() {
     }
   }
   const target = currentColorTarget();
-  const activeColor = (toolStyle(target)?.color ?? "").toUpperCase();
+  const activeColor = (toolStyle(target)?.color ?? "#000000").toUpperCase();
+  let matchedPreset = false;
   for (const sw of barEl._swatches) {
-    sw.classList.toggle("active", sw.dataset.color === activeColor);
+    const match = sw.dataset.color === activeColor;
+    if (match) matchedPreset = true;
+    sw.classList.toggle("active", match);
     sw.disabled = readOnly;
   }
+  barEl._customSwatch.classList.toggle("active", !matchedPreset);
+  barEl._customSwatch.style.setProperty("--pdf-custom-swatch", activeColor);
+  if (document.activeElement !== barEl._customInput) {
+    barEl._customInput.value = activeColor.toLowerCase();
+  }
+  barEl._customInput.disabled = readOnly;
+
+  const inkWidth = Number(toolStyle("ink")?.width) || 2;
+  const dotPx = Math.min(18, Math.max(3, inkWidth * 1.6));
+  barEl._widthDot.style.width = `${dotPx}px`;
+  barEl._widthDot.style.height = `${dotPx}px`;
+  barEl._widthDot.style.backgroundColor = toolStyle("ink")?.color ?? "#000000";
+  barEl._widthBtn.disabled = readOnly;
+
   barEl._saveBtn.dataset.sync = syncState.syncing ? "syncing" : syncState.offline ? "offline" : syncState.dirty ? "dirty" : "clean";
   barEl._saveBtn.title = syncState.syncing
     ? "Syncing…"
@@ -205,6 +379,7 @@ function refreshBar() {
 }
 
 export function setupPencilUi() {
+  ensureOpaquePen();
   onToolChange((tool) => {
     if (["ink", "highlight", "eraser"].includes(tool)) {
       lastPencilTool = tool;

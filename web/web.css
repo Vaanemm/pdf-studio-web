@@ -134,6 +134,11 @@
   cursor: default;
 }
 
+/* Remove macOS Electron traffic-light left padding on iPad / web */
+#toolbarContainer {
+  padding-left: 8px;
+}
+
 /* Keep iPad viewer clear of safe areas when installed as standalone PWA */
 @supports (padding: env(safe-area-inset-top)) {
   .toolbar {
