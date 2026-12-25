@@ -288,53 +288,150 @@ function tryStraightLine(pts, len, endDist) {
   return null;
 }
 
-function trySingleStrokeArrow(pts, len, diag) {
-  const verts = rdp(pts, Math.max(3, 0.035 * diag));
-  if (verts.length !== 4 && verts.length !== 5) {
+function trySingleStrokeArrow(pts, len) {
+  if (pts.length < 4) {
     return null;
   }
-  const start = verts[0];
-  const tip = verts[1];
+  const start = pts[0];
+  let maxR = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const r = dist(start, pts[i]);
+    if (r > maxR) maxR = r;
+  }
+  if (maxR < 15) {
+    return null;
+  }
+  // Find the first index reaching >= 96% of max distance, then climb to its local peak.
+  let tipIdx = 1;
+  while (tipIdx < pts.length - 1 && dist(start, pts[tipIdx]) < 0.96 * maxR) {
+    tipIdx++;
+  }
+  while (tipIdx + 1 < pts.length && dist(start, pts[tipIdx + 1]) >= dist(start, pts[tipIdx])) {
+    tipIdx++;
+  }
+  const shaftPts = pts.slice(0, tipIdx + 1);
+  const headPts = pts.slice(tipIdx);
+  if (shaftPts.length < 2 || headPts.length < 3) {
+    return null;
+  }
+  const tip = pts[tipIdx];
   const shaftLen = dist(start, tip);
-  if (shaftLen < 12) {
+  if (shaftLen < 15 || shaftLen < 0.35 * len) {
     return null;
   }
-  let barb1;
-  let barb2;
-  if (verts.length === 5) {
-    // start -> tip -> barb1 -> tip -> barb2
-    barb1 = verts[2];
-    barb2 = verts[4];
-    if (dist(verts[3], tip) > Math.max(10, 0.18 * shaftLen)) {
+  // Verify shaft is reasonably straight.
+  if (arcLength(shaftPts) / shaftLen > 1.22) {
+    return null;
+  }
+  const maxShaftDev = Math.max(8, 0.12 * shaftLen);
+  for (const [x, y] of shaftPts) {
+    if (segmentDistance(x, y, start[0], start[1], tip[0], tip[1]) > maxShaftDev) {
       return null;
     }
-  } else {
-    // start -> tip -> barb1 -> barb2
-    barb1 = verts[2];
-    barb2 = verts[3];
   }
-  const b1Len = dist(tip, barb1);
-  const b2Len = dist(tip, barb2);
-  const maxBarbLen = Math.max(b1Len, b2Len);
-  if (Math.min(b1Len, b2Len) < 3 || maxBarbLen < 4) {
+  // Project head points into the shaft frame (u = unit vector start -> tip).
+  const ux = (tip[0] - start[0]) / shaftLen;
+  const uy = (tip[1] - start[1]) / shaftLen;
+  let maxLeft = 0;
+  let maxRight = 0;
+  let maxBack = 0;
+  let maxForward = 0;
+  let maxHeadDist = 0;
+  for (const q of headPts) {
+    const dx = q[0] - tip[0];
+    const dy = q[1] - tip[1];
+    const along = dx * ux + dy * uy;
+    const perp = ux * dy - uy * dx;
+    const d = Math.hypot(dx, dy);
+    if (perp > maxLeft) maxLeft = perp;
+    if (-perp > maxRight) maxRight = -perp;
+    if (-along > maxBack) maxBack = -along;
+    if (along > maxForward) maxForward = along;
+    if (d > maxHeadDist) maxHeadDist = d;
+  }
+  const minSide = Math.min(maxLeft, maxRight);
+  const maxSide = Math.max(maxLeft, maxRight);
+  if (minSide < Math.max(3, 0.03 * shaftLen)) {
     return null;
   }
-  if (shaftLen < 0.45 * len || shaftLen < 2.0 * maxBarbLen) {
+  if (minSide < 0.25 * maxSide) {
     return null;
   }
-  const sdx = (tip[0] - start[0]) / shaftLen;
-  const sdy = (tip[1] - start[1]) / shaftLen;
-  const dot1 = ((barb1[0] - tip[0]) * -sdx + (barb1[1] - tip[1]) * -sdy) / b1Len;
-  const dot2 = ((barb2[0] - tip[0]) * -sdx + (barb2[1] - tip[1]) * -sdy) / b2Len;
-  if (dot1 <= 0.3 || dot2 <= 0.3) {
+  if (maxBack < Math.max(3.5, 0.035 * shaftLen) || maxBack > 0.55 * shaftLen) {
     return null;
   }
-  const cross1 = sdx * (barb1[1] - tip[1]) - sdy * (barb1[0] - tip[0]);
-  const cross2 = sdx * (barb2[1] - tip[1]) - sdy * (barb2[0] - tip[0]);
-  if (cross1 * cross2 >= 0) {
+  if (maxForward > Math.max(6, 0.15 * maxBack + 4)) {
+    return null;
+  }
+  if (maxSide > 0.48 * shaftLen || maxHeadDist > 0.60 * shaftLen) {
     return null;
   }
   return { kind: "line", line: snapLineEndpoint(start[0], start[1], tip[0], tip[1]), arrow: true, shapeName: "Arrow" };
+}
+
+/**
+ * Check whether a new short stroke `flatPoints` is an arrowhead (`>` / `<`) drawn on
+ * either end of a recently drawn straight `line = [x1, y1, x2, y2]`.
+ * Returns `{ line: [tailX, tailY, tipX, tipY], arrow: true }` or `null`.
+ */
+export function matchArrowheadForLine(flatPoints, line) {
+  const pts = dedupe(flatPoints ?? []);
+  if (pts.length < 3 || !line || line.length !== 4) {
+    return null;
+  }
+  const [x1, y1, x2, y2] = line;
+  const lineLen = Math.hypot(x2 - x1, y2 - y1);
+  if (lineLen < 12) {
+    return null;
+  }
+  const len = arcLength(pts);
+  if (len < 6 || len > 1.1 * lineLen) {
+    return null;
+  }
+  const candidates = [
+    { tail: [x1, y1], tip: [x2, y2] },
+    { tail: [x2, y2], tip: [x1, y1] },
+  ];
+  for (const { tail, tip } of candidates) {
+    const ux = (tip[0] - tail[0]) / lineLen;
+    const uy = (tip[1] - tail[1]) / lineLen;
+    let closest = Infinity;
+    let maxLeft = 0;
+    let maxRight = 0;
+    let maxBack = 0;
+    let maxForward = 0;
+    let maxHeadDist = 0;
+    for (const q of pts) {
+      const dx = q[0] - tip[0];
+      const dy = q[1] - tip[1];
+      const d = Math.hypot(dx, dy);
+      if (d < closest) closest = d;
+      if (d > maxHeadDist) maxHeadDist = d;
+      const along = dx * ux + dy * uy;
+      const perp = ux * dy - uy * dx;
+      if (perp > maxLeft) maxLeft = perp;
+      if (-perp > maxRight) maxRight = -perp;
+      if (-along > maxBack) maxBack = -along;
+      if (along > maxForward) maxForward = along;
+    }
+    if (closest > Math.max(18, 0.22 * lineLen)) {
+      continue;
+    }
+    if (maxLeft < 3 || maxRight < 3) {
+      continue;
+    }
+    if (maxBack < 3 || maxBack > 0.50 * lineLen) {
+      continue;
+    }
+    if (maxForward > Math.max(8, 0.25 * maxBack + 4)) {
+      continue;
+    }
+    if (maxHeadDist > 0.55 * lineLen) {
+      continue;
+    }
+    return { line: [tail[0], tail[1], tip[0], tip[1]].map(roundPt), arrow: true };
+  }
+  return null;
 }
 
 function extractClosedLoop(pts, len, diag, endDist) {
@@ -667,16 +764,16 @@ export function recognizeShape(flatPoints) {
   const last = pts.at(-1);
   const endDist = dist(first, last);
 
-  // 1. Straight line
+  // 1. Single-stroke 2-barb arrow (checked before straight line so small barbs aren't swallowed)
+  const arrow = trySingleStrokeArrow(pts, len);
+  if (arrow) {
+    return arrow;
+  }
+
+  // 2. Straight line
   const line = tryStraightLine(pts, len, endDist);
   if (line) {
     return line;
-  }
-
-  // 2. Single-stroke 2-barb arrow
-  const arrow = trySingleStrokeArrow(pts, len, diag);
-  if (arrow) {
-    return arrow;
   }
 
   // 3. Closed loop (circles, ovals, rectangles, squares, triangles, diamonds, polygons)

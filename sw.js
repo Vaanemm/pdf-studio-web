@@ -1,6 +1,6 @@
 /* Service Worker for PDF Studio iPad PWA — caches app shell offline while skipping Google APIs. */
 
-const CACHE_NAME = "pdf-studio-shell-v8";
+const CACHE_NAME = "pdf-studio-shell-v9";
 const PRECACHE = [
   "./",
   "./index.html",
@@ -70,7 +70,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   event.respondWith(
-    fetch(request)
+    fetch(request, { cache: "no-cache" })
       .then((resp) => {
         if (resp && resp.ok) {
           const copy = resp.clone();

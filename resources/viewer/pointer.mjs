@@ -11,7 +11,7 @@ import { askSignature, commitTextBox, editTextBox, insertPicture, newTextBox, pi
 import { canMove, hitTest, pageAt, pageNear, preview, setHovered, toPdfPoint, topmostAt } from "./layers.mjs";
 import { activePencilTool, notifyPenSeen, previousWritingTool, setLastPencilTool } from "./pencil.mjs";
 import { cancelTextSelection, createSelectionSession, finishTextSelection, updateTextSelection } from "./selection.mjs";
-import { recognizeShape, snapLineEndpoint } from "./shapes.mjs";
+import { matchArrowheadForLine, recognizeShape, snapLineEndpoint } from "./shapes.mjs";
 import { thumbnailContextMenu } from "./thumbnails.mjs";
 import { DRAG_TOOLS, TEXT_MARKS, activeTool, afterUse, chooseTool, fieldsFor, onToolChange, toolStyle } from "./tools.mjs";
 import { closeMenu, openMenu } from "./ui.mjs";
@@ -36,6 +36,7 @@ let gesture = null;
 let prevClick = null;
 let textClick = null;
 let inkRun = null;
+let lastShapeLine = null;
 let hoverRaf = 0;
 
 function nextClickCount(x, y) {
@@ -85,10 +86,12 @@ export function setupPointer() {
   model.onChange((reason) => {
     if (reason === "load" || reason === "replace") {
       inkRun = null;
+      lastShapeLine = null;
     }
   });
   onToolChange(() => {
     inkRun = null;
+    lastShapeLine = null;
   });
   document.addEventListener("contextmenu", onContextMenu, true);
   container.addEventListener("pointerleave", () => {
@@ -401,7 +404,7 @@ function onPointerMove(event) {
             activeGesture.snappedPreview = recognized;
             model.setDraft([snappedShapeDraft(activeGesture, recognized)]);
           }
-        }, 380);
+        }, 550);
       }
       model.setDraft([shapeDraft(gesture, lastPoint, event.shiftKey, { skipAppend: true })]);
     }
@@ -627,6 +630,19 @@ function commitDrawing(g, point, constrain) {
     if (!g.dragging) {
       return;
     }
+    if (lastShapeLine && Date.now() - lastShapeLine.at < 8000 && !g.snappedLine) {
+      const prev = model.find(lastShapeLine.id);
+      if (prev && prev.kind === "line" && !prev.arrow && prev.page === g.page) {
+        appendInkPoint(g.points, point.x, point.y, { smooth: false });
+        const upgraded = matchArrowheadForLine(g.points, prev.line);
+        if (upgraded) {
+          model.patch(prev.id, { line: upgraded.line, arrow: true, rect: bbox(upgraded.line) }, "Add Arrow");
+          lastShapeLine = null;
+          inkRun = null;
+          return;
+        }
+      }
+    }
     let recognized = null;
     if (g.snappedLine) {
       const line = shapeLineCoords(g.snappedLine, point, constrain);
@@ -644,6 +660,7 @@ function commitDrawing(g, point, constrain) {
     }
     const a = model.create(shapeModelFields(g.page, recognized));
     model.add([a], `Add ${recognized.shapeName || "Shape"}`);
+    lastShapeLine = a.kind === "line" && !a.arrow ? { id: a.id, at: Date.now() } : null;
     inkRun = null;
     if (!g.isPen) {
       afterCreate(a);
