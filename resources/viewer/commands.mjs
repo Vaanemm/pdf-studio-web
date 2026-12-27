@@ -10,7 +10,7 @@ import { bbox, mergeLines, roundPt, toQuads } from "./geometry.mjs";
 import { editTextBox, isTyping } from "./insert.mjs";
 import { NOTE_SIZE, annotationPng, baseViewport, canExport, centreOnLetters, htmlLayer, screenBox } from "./layers.mjs";
 import { openStylePanel, stylePanel } from "./toolbar.mjs";
-import { TEXT_MARKS, activeTool, fieldsFor, paletteFor } from "./tools.mjs";
+import { TEXT_MARKS, activeTool, fieldsFor, paletteFor, quadHeight, setDocumentMarkerHeight } from "./tools.mjs";
 import { closeMenu, openMenu, openPopover } from "./ui.mjs";
 
 /** PDF subtype for each text-mark kind; also the set of kinds "Change To" can switch between. */
@@ -93,6 +93,12 @@ export function markSelection(kind, selection, { comment = false } = {}) {
     const quads = kind === "strikeout" ? centreOnLetters(part.page, part.quads) : part.quads;
     return model.create({ ...fields, page: part.page, rect: bbox(quads), quads });
   });
+  if (kind === "highlight" && marks.length > 0) {
+    const h = quadHeight(marks.at(-1)?.quads);
+    if (h !== null) {
+      setDocumentMarkerHeight(h);
+    }
+  }
   getSelection()?.removeAllRanges();
   if (comment) {
     model.setDraft(marks);

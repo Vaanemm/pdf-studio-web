@@ -17,7 +17,7 @@ import { setupPinchZoom } from "./pinch.mjs";
 import { setupPointer } from "./pointer.mjs";
 import { clearThumbnailSelection, deleteSelectedThumbnails, hasThumbnailSelection, selectAllThumbnails, setupThumbnails } from "./thumbnails.mjs";
 import { setupToolbar } from "./toolbar.mjs";
-import { TEXT_MARKS, activeTool, backToSelect, chooseTool, documentTextStyle, onFreetextStyleChange, onToolChange, setDocumentTextStyle } from "./tools.mjs";
+import { TEXT_MARKS, activeTool, backToSelect, chooseTool, documentTextStyle, lastHighlightHeightOf, onFreetextStyleChange, onToolChange, setDocumentMarkerHeight, setDocumentTextStyle } from "./tools.mjs";
 import { closeMenu, menuOpen, setupTooltips } from "./ui.mjs";
 
 // --- pdf.js set-up ---------------------------------------------------------------
@@ -79,9 +79,14 @@ window.addEventListener("message", async (event) => {
       case "load":
         await queueLoad(message);
         break;
-      case "annotations":
+      case "annotations": {
         model.restore(message.annotations);
+        const h = lastHighlightHeightOf(message.annotations);
+        if (h !== null) {
+          setDocumentMarkerHeight(h);
+        }
         break;
+      }
       case "request-snapshot":
         toHost({ type: "snapshot", requestId: message.requestId, snapshot: await takeSnapshot(message.flush) });
         break;
@@ -467,6 +472,7 @@ async function loadDocument({ data, annotations, readOnly, page, viewState, file
   clearLayers();
   setDocumentTextStyle(hasPerDocTextStyle ? textStyle : null, { perDocument: hasPerDocTextStyle });
   model.reset(annotations, readOnly);
+  setDocumentMarkerHeight(lastHighlightHeightOf(annotations));
   showReadOnlyBanner(readOnly);
 
   const pagesInit = waitForEvent("pagesinit");

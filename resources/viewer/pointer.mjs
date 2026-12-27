@@ -14,7 +14,7 @@ import { cancelPinchSession } from "./pinch.mjs";
 import { cancelTextSelection, createSelectionSession, finishTextSelection, updateTextSelection } from "./selection.mjs";
 import { matchArrowheadForLine, recognizeShape, snapLineEndpoint } from "./shapes.mjs";
 import { thumbnailContextMenu } from "./thumbnails.mjs";
-import { DRAG_TOOLS, TEXT_MARKS, activeTool, afterUse, chooseTool, fieldsFor, onToolChange, toolStyle } from "./tools.mjs";
+import { DRAG_TOOLS, TEXT_MARKS, activeTool, afterUse, chooseTool, fieldsFor, markerHeight, onToolChange, toolStyle } from "./tools.mjs";
 import { closeMenu, openMenu } from "./ui.mjs";
 
 /** CSS pixels a press must travel to become a drag; also how far apart a double click may land. */
@@ -565,7 +565,7 @@ function markerStyle(tool) {
   return {
     color: hexToRgb(source.color),
     opacity: source.opacity ?? 0.7,
-    height: marker?.width ?? 12,
+    height: markerHeight(),
   };
 }
 

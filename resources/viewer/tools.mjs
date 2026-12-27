@@ -140,6 +140,7 @@ const toolWatchers = new Set();
 const freetextWatchers = new Set();
 let perDocumentFreetext = false;
 let docFreetextStyle = null;
+let docMarkerHeight = null;
 let active = "select";
 let returnTool = null;
 /** Per group, the tool its toolbar button shows: the one used last. */
@@ -172,6 +173,42 @@ export function onFreetextStyleChange(callback) {
 export function documentTextStyle() {
   return perDocumentFreetext && docFreetextStyle ? sanitizeFreetextStyle(docFreetextStyle) : null;
 }
+
+export function quadHeight(quads) {
+  if (!Array.isArray(quads) || quads.length < 8) {
+    return null;
+  }
+  const i = quads.length - 8;
+  const h = Math.hypot(quads[i] - quads[i + 4], quads[i + 1] - quads[i + 5]);
+  return Number.isFinite(h) && h >= 3 && h <= 72 ? Math.round(h * 100) / 100 : null;
+}
+
+export function lastHighlightHeightOf(annotations) {
+  if (!Array.isArray(annotations)) {
+    return null;
+  }
+  let best = null;
+  let bestTime = -Infinity;
+  for (const a of annotations) {
+    if (a?.kind !== "highlight" || !Array.isArray(a.quads) || a.quads.length < 8) {
+      continue;
+    }
+    const raw = a.modified || a.created;
+    const t = raw ? Date.parse(raw) : NaN;
+    const score = Number.isFinite(t) ? t : -Infinity;
+    if (!best || score >= bestTime) {
+      best = a;
+      bestTime = score;
+    }
+  }
+  return best ? quadHeight(best.quads) : null;
+}
+
+export function setDocumentMarkerHeight(height) {
+  docMarkerHeight = Number.isFinite(height) && height >= 3 && height <= 72 ? Math.round(height * 100) / 100 : null;
+}
+
+export const markerHeight = () => docMarkerHeight ?? currentStyles.marker?.width ?? 12;
 
 export function setDocumentTextStyle(style, { perDocument = false } = {}) {
   perDocumentFreetext = Boolean(perDocument);
@@ -264,6 +301,9 @@ export function setToolStyle(name, change) {
   };
   if (name === "freetext") {
     globalFreetextStyle = cloneFreetextStyle(currentStyles.freetext);
+  }
+  if (name === "marker" && typeof change.width === "number" && Number.isFinite(change.width)) {
+    setDocumentMarkerHeight(change.width);
   }
   setPref("styles", Object.fromEntries(Object.keys(currentStyles).map((key) => [key, overridesOf(key)]).filter(([, diff]) => Object.keys(diff).length)));
   announce();
