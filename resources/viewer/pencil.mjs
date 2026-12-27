@@ -37,7 +37,7 @@ let lastWritingTool = pref("pencilWritingTool", "ink");
 if (!["ink", "shape", "highlight", "marker"].includes(lastWritingTool)) {
   lastWritingTool = "ink";
 }
-let syncState = { dirty: false, offline: !navigator.onLine, syncing: false, remoteUpdate: false, isDrive: false };
+let syncState = { dirty: false, offline: !navigator.onLine, syncing: false, remoteUpdate: false, isDrive: false, unbaked: false, baking: false };
 let palmLock = Boolean(pref("palmLock", false));
 
 export const isPalmLockEnabled = () => palmLock;
@@ -465,10 +465,21 @@ function mountBar() {
   });
   saveBtn.append(saveDot);
 
+  let bakeBtn = null;
   let refreshBtn = null;
   let filesBtn;
   let wsNameEl = null;
   if (globalThis.__PDF_STUDIO_WEB__) {
+    const bakeDot = h("span", { className: "pdf-pencil-dot", "aria-hidden": "true" });
+    bakeBtn = iconNode("button", ICON.bakePdf, {
+      type: "button",
+      className: "pdf-pencil-btn pdf-pencil-bake",
+      title: "Embed annotations into real PDF",
+      "aria-label": "Embed annotations into real PDF",
+      onmousedown: (event) => event.preventDefault(),
+      onclick: () => window.pdfStudio?.invoke("shell:bake-pdf"),
+    });
+    bakeBtn.append(bakeDot);
     const refreshDot = h("span", { className: "pdf-pencil-dot", "aria-hidden": "true" });
     refreshBtn = iconNode("button", ICON.refresh, {
       type: "button",
@@ -530,7 +541,7 @@ function mountBar() {
     });
   }
 
-  barEl.append(undoBtn, redoBtn, saveBtn, ...(refreshBtn ? [refreshBtn] : []), filesBtn);
+  barEl.append(undoBtn, redoBtn, saveBtn, ...(bakeBtn ? [bakeBtn] : []), ...(refreshBtn ? [refreshBtn] : []), filesBtn);
   barEl._toolButtons = toolButtons;
   barEl._swatches = swatches;
   barEl._customSwatch = customSwatch;
@@ -540,6 +551,7 @@ function mountBar() {
   barEl._palmLockBtn = palmLockBtn;
   barEl._saveBtn = saveBtn;
   barEl._saveDot = saveDot;
+  barEl._bakeBtn = bakeBtn;
   barEl._refreshBtn = refreshBtn;
 
   document.body.append(barEl);
@@ -624,6 +636,17 @@ function refreshBar() {
       : syncState.dirty
         ? "Unsaved changes — tap to save"
         : "Saved";
+
+  if (barEl._bakeBtn) {
+    barEl._bakeBtn.dataset.unbaked = syncState.unbaked ? "true" : "";
+    barEl._bakeBtn.classList.toggle("baking", Boolean(syncState.baking));
+    barEl._bakeBtn.disabled = !syncState.isDrive || Boolean(syncState.baking);
+    barEl._bakeBtn.title = syncState.baking
+      ? "Embedding annotations into PDF…"
+      : syncState.unbaked
+        ? "Embed synced annotations into real PDF"
+        : "Embed annotations into real PDF";
+  }
 
   if (barEl._refreshBtn) {
     barEl._refreshBtn.dataset.update = syncState.remoteUpdate ? "available" : "";

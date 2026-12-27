@@ -473,6 +473,23 @@
   background: light-dark(rgba(0, 102, 255, 0.12), rgba(10, 132, 255, 0.22));
 }
 
+.ps-hub-bake-btn {
+  flex: none;
+  padding: 3px 8px;
+  border: 1px solid light-dark(rgba(255, 149, 0, 0.4), rgba(255, 159, 10, 0.45));
+  border-radius: 7px;
+  background: light-dark(rgba(255, 149, 0, 0.1), rgba(255, 159, 10, 0.16));
+  color: light-dark(#b25000, #ffb340);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ps-hub-bake-btn:hover {
+  background: light-dark(rgba(255, 149, 0, 0.2), rgba(255, 159, 10, 0.26));
+}
+
 .ps-hub-row.uncached {
   opacity: 0.52;
 }

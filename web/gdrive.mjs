@@ -8,7 +8,8 @@ const CLIENT_ID_KEY = "ps_gdrive_client_id";
 const TOKEN_KEY = "ps_gdrive_token";
 const SCOPE = "https://www.googleapis.com/auth/drive";
 const GIS_SRC = "https://accounts.google.com/gsi/client";
-const SKIP_FOLDERS = /^(node_modules|\.git|\.venv|venv|__pycache__|dist|build)$/i;
+const SKIP_FOLDERS = /^(\..*|node_modules|venv|__pycache__|dist|build)$/i;
+const SIDECAR_DIR = ".pdfstudio";
 const META_TIMEOUT_MS = 20_000;
 const TRANSFER_TIMEOUT_MS = 120_000;
 const RESUMABLE_THRESHOLD_BYTES = 4 * 1024 * 1024;
@@ -16,6 +17,8 @@ const MAX_CRAWL_FOLDERS = 60;
 const CRAWL_CONCURRENCY = 6;
 
 let gisLoading = null;
+const sidecarFolderCache = new Map();
+const sidecarFolderInFlight = new Map();
 
 export function getClientId() {
   try {
@@ -238,7 +241,7 @@ export async function listWorkspaceContents(rootFolderId, maxResults = 500) {
   async function processFolder({ id, prefix, isRoot }) {
     if (pdfs.length >= maxResults) return;
     const q = `trashed = false and '${id}' in parents and (mimeType = 'application/pdf' or mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/vnd.google-apps.shortcut')`;
-    const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,mimeType,modifiedTime,shortcutDetails(targetId,targetMimeType))&orderBy=name&pageSize=200&includeItemsFromAllDrives=true&supportsAllDrives=true`;
+    const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,mimeType,modifiedTime,parents,shortcutDetails(targetId,targetMimeType))&orderBy=name&pageSize=200&includeItemsFromAllDrives=true&supportsAllDrives=true`;
     const resp = await driveFetch(url, {}, { interactive: false });
     const json = await resp.json();
     for (const file of json.files ?? []) {
@@ -268,6 +271,7 @@ export async function listWorkspaceContents(rootFolderId, maxResults = 500) {
           name: file.name,
           relPath,
           modifiedTime: file.modifiedTime,
+          parentId: isShortcut ? null : (file.parents?.[0] ?? null),
         });
         if (pdfs.length >= maxResults) {
           break;
@@ -293,8 +297,155 @@ export async function listPdfsRecursive(rootFolderId, maxResults = 500) {
 }
 
 export async function getFileMeta(fileId, { interactive = false } = {}) {
-  const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,modifiedTime,md5Checksum,size,headRevisionId&supportsAllDrives=true`;
+  const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,parents,modifiedTime,md5Checksum,size,headRevisionId&supportsAllDrives=true`;
   const resp = await driveFetch(url, {}, { interactive });
+  return resp.json();
+}
+
+function escapeDriveQuery(str) {
+  return String(str).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+}
+
+async function findChildByName(parentId, name, mimeType = null, { interactive = false } = {}) {
+  const mimeClause = mimeType ? ` and mimeType = '${escapeDriveQuery(mimeType)}'` : "";
+  const q = `trashed = false and '${escapeDriveQuery(parentId)}' in parents and name = '${escapeDriveQuery(name)}'${mimeClause}`;
+  const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=1&includeItemsFromAllDrives=true&supportsAllDrives=true`;
+  const resp = await driveFetch(url, {}, { interactive, timeoutMs: META_TIMEOUT_MS });
+  const json = await resp.json();
+  return json.files?.[0] ?? null;
+}
+
+async function ensureSidecarFolder(parentId, { interactive = false } = {}) {
+  const cached = sidecarFolderCache.get(parentId);
+  if (cached) {
+    return cached;
+  }
+  const inFlight = sidecarFolderInFlight.get(parentId);
+  if (inFlight) {
+    return inFlight;
+  }
+  const work = (async () => {
+    const existing = await findChildByName(
+      parentId,
+      SIDECAR_DIR,
+      "application/vnd.google-apps.folder",
+      { interactive },
+    );
+    if (existing?.id) {
+      sidecarFolderCache.set(parentId, existing.id);
+      return existing.id;
+    }
+    const resp = await driveFetch(
+      "https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=UTF-8" },
+        body: JSON.stringify({
+          name: SIDECAR_DIR,
+          mimeType: "application/vnd.google-apps.folder",
+          parents: [parentId],
+        }),
+      },
+      { interactive, timeoutMs: META_TIMEOUT_MS },
+    );
+    const created = await resp.json();
+    if (!created?.id) {
+      throw new Error("Could not create .pdfstudio sidecar folder in Google Drive.");
+    }
+    sidecarFolderCache.set(parentId, created.id);
+    return created.id;
+  })();
+  sidecarFolderInFlight.set(parentId, work);
+  try {
+    return await work;
+  } finally {
+    sidecarFolderInFlight.delete(parentId);
+  }
+}
+
+export async function findSidecarFile(parentId, pdfName, { interactive = false } = {}) {
+  if (!parentId || !pdfName) {
+    return null;
+  }
+  let folderId = sidecarFolderCache.get(parentId);
+  if (!folderId) {
+    const folder = await findChildByName(
+      parentId,
+      SIDECAR_DIR,
+      "application/vnd.google-apps.folder",
+      { interactive },
+    );
+    if (!folder?.id) {
+      return null;
+    }
+    folderId = folder.id;
+    sidecarFolderCache.set(parentId, folderId);
+  }
+  const file = await findChildByName(folderId, `${pdfName}.json`, null, { interactive });
+  return file ? { id: file.id, name: file.name, modifiedTime: file.modifiedTime ?? null } : null;
+}
+
+export async function downloadSidecar(sidecarFileId, { interactive = false } = {}) {
+  const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(sidecarFileId)}?alt=media&supportsAllDrives=true`;
+  const resp = await driveFetch(url, {}, { interactive, timeoutMs: META_TIMEOUT_MS });
+  return resp.json();
+}
+
+export async function uploadSidecar(parentId, pdfName, payload, { sidecarId = null, interactive = false } = {}) {
+  const jsonText = JSON.stringify(payload);
+  const patchById = async (id) => {
+    const url = `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(id)}?uploadType=media&supportsAllDrives=true&fields=id,modifiedTime`;
+    const resp = await driveFetch(
+      url,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json; charset=UTF-8" },
+        body: jsonText,
+      },
+      { interactive, timeoutMs: META_TIMEOUT_MS },
+    );
+    return resp.json();
+  };
+  if (sidecarId) {
+    try {
+      return await patchById(sidecarId);
+    } catch (err) {
+      if (!String(err?.message || "").includes("(404)")) {
+        throw err;
+      }
+    }
+  }
+  const folderId = await ensureSidecarFolder(parentId, { interactive });
+  const sidecarName = `${pdfName}.json`;
+  const existing = await findChildByName(folderId, sidecarName, null, { interactive });
+  if (existing?.id) {
+    return patchById(existing.id);
+  }
+  const boundary = `pdfstudio_${Date.now().toString(16)}`;
+  const metadata = JSON.stringify({
+    name: sidecarName,
+    parents: [folderId],
+    mimeType: "application/json",
+  });
+  const body =
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${metadata}\r\n` +
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${jsonText}\r\n` +
+    `--${boundary}--`;
+  const createUrl =
+    "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,modifiedTime";
+  const resp = await driveFetch(
+    createUrl,
+    {
+      method: "POST",
+      headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
+      body,
+    },
+    { interactive, timeoutMs: META_TIMEOUT_MS },
+  );
   return resp.json();
 }
 

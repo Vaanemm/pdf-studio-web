@@ -67,13 +67,17 @@ export async function getCachedFile(id) {
 
 export async function putCachedFile(record) {
   const bytes = record.bytes instanceof Uint8Array ? record.bytes.slice().buffer : record.bytes;
-  await runTx("files", "readwrite", (store) =>
-    store.put({
-      ...record,
-      bytes,
-      updatedAt: record.updatedAt ?? Date.now(),
-    }),
-  );
+  const viewBytes =
+    record.viewBytes instanceof Uint8Array ? record.viewBytes.slice().buffer : record.viewBytes;
+  const next = {
+    ...record,
+    bytes,
+    updatedAt: record.updatedAt ?? Date.now(),
+  };
+  if (viewBytes !== undefined) {
+    next.viewBytes = viewBytes;
+  }
+  await runTx("files", "readwrite", (store) => store.put(next));
 }
 
 export async function deleteCachedFile(id) {
@@ -110,6 +114,13 @@ export async function listCachedFileMeta() {
             source: v.source,
             driveId: v.driveId ?? null,
             folderId: v.folderId ?? null,
+            parentId: v.parentId ?? null,
+            pageCount: v.pageCount ?? null,
+            sidecarId: v.sidecarId ?? null,
+            sidecarUpdatedAt: v.sidecarUpdatedAt ?? null,
+            sidecarDriveModifiedTime: v.sidecarDriveModifiedTime ?? null,
+            unbaked: Boolean(v.unbaked),
+            pdfBytesDirty: Boolean(v.pdfBytesDirty),
             dirty: Boolean(v.dirty),
             modifiedTime: v.modifiedTime ?? null,
             updatedAt: v.updatedAt ?? null,

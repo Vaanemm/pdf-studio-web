@@ -246,6 +246,7 @@ export const ICON = {
   redo: svgIcon(outline("M11.8 6.5H6a3.5 3.5 0 0 0 0 7h2.5") + outline("M9.6 4.2 12 6.5l-2.4 2.3")),
   folder: svgIcon(outline("M2 4.2a1.2 1.2 0 0 1 1.2-1.2H6l1.4 1.6h5.4A1.2 1.2 0 0 1 14 5.8v6.2a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 12Z")),
   palmLock: svgIcon(outline("M4.5 7.5V5.5a3.5 3.5 0 0 1 7 0v2") + `<rect x="3" y="7.5" width="10" height="6.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/>` + `<circle cx="8" cy="10.7" r="0.9" fill="currentColor"/>`),
+  bakePdf: svgIcon(outline("M4 2h5.5L13 5.5V14H4Z") + outline("M9.5 2v3.5H13") + outline("M6 10l1.6 1.6 3-3.2", 1.5)),
   refresh: svgIcon(outline("M13.5 8a5.5 5.5 0 1 1-1.4-3.7") + outline("M12.5 2v2.8H9.7")),
   save: svgIcon(outline("M3 2.5h8l2.5 2.5v8.5H3Z") + outline("M5.5 2.5v3.5h4.5V2.5") + outline("M5 13.5V9.5h6v4")),
   line: svgIcon(outline("M2.5 13.5 13.5 2.5")),

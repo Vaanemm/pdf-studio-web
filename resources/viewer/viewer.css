@@ -664,6 +664,14 @@ body.pdf-studio-minimal .pdf-pencil-bar {
   background: #30d158;
 }
 
+.pdf-pencil-bake[data-unbaked="true"] .pdf-pencil-dot {
+  background: #ff9f0a;
+}
+
+.pdf-pencil-bake.baking > svg {
+  opacity: 0.5;
+}
+
 .pdf-pencil-refresh[data-update="available"] .pdf-pencil-dot {
   background: #0a84ff;
 }
