@@ -394,3 +394,58 @@ export function inkSvgPath(pts) {
   parts.push(`L${last[0]} ${last[1]}`);
   return parts.join(" ");
 }
+
+// --- Manual straight-line highlighter ---------------------------------------------------
+
+/**
+ * Snap a manual highlighter drag from `(x1, y1)` to `(x2, y2)`:
+ * - `constrain` (Shift): nearest 45° increment.
+ * - Otherwise: locks horizontal (keeping `y1`) or vertical (keeping `x1`) within `snapDeg` (default 10°),
+ *   so dragging across text on 0°/90°/180°/270° pages stays razor-straight while allowing intentional diagonals.
+ */
+export function snapMarkerLine(x1, y1, x2, y2, constrain = false, snapDeg = 10) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-4) {
+    return null;
+  }
+  if (constrain) {
+    const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+    return [x1, y1, x1 + len * Math.cos(angle), y1 + len * Math.sin(angle)].map(roundPt);
+  }
+  const deg = (Math.atan2(Math.abs(dy), Math.abs(dx)) * 180) / Math.PI;
+  if (deg <= snapDeg) {
+    return [x1, y1, x2, y1].map(roundPt);
+  }
+  if (90 - deg <= snapDeg) {
+    return [x1, y1, x1, y2].map(roundPt);
+  }
+  return [x1, y1, x2, y2].map(roundPt);
+}
+
+/**
+ * Convert a straight segment `(x1, y1) -> (x2, y2)` and bar `height` (PDF points) into Acrobat-order
+ * QuadPoints `[tlX, tlY, trX, trY, blX, blY, brX, brY]` (compatible with `roundedQuad` and PDF `/Highlight`).
+ */
+export function lineToHighlightQuad(x1, y1, x2, y2, height) {
+  let ax = x1, ay = y1, bx = x2, by = y2;
+  if (ax > bx || (Math.abs(ax - bx) < 1e-6 && ay > by)) {
+    [ax, ay, bx, by] = [bx, by, ax, ay];
+  }
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len = Math.hypot(dx, dy);
+  if (len < 2) {
+    return null;
+  }
+  const nx = -dy / len;
+  const ny = dx / len;
+  const half = Math.max(2, height) / 2;
+  return [
+    ax + nx * half, ay + ny * half,
+    bx + nx * half, by + ny * half,
+    ax - nx * half, ay - ny * half,
+    bx - nx * half, by - ny * half,
+  ].map(roundPt);
+}

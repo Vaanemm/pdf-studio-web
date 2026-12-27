@@ -397,6 +397,7 @@ class BrowserPdfDoc {
 
 const openDocs = new Map();
 const driveMetaCache = new Map();
+const remoteNewerFiles = new Map();
 const shellListeners = new Set();
 const stickyShellActions = new Map();
 const pendingSnapshots = new Map();
@@ -405,6 +406,8 @@ let viewerReady = false;
 let pendingReqId = 1;
 let saveQueue = Promise.resolve();
 let syncingNow = false;
+let lastFreshnessCheckAt = 0;
+let freshnessCheckInFlight = false;
 
 function emitShellAction(action, payload) {
   if (action === "empty-state" || action === "toolbar-hidden") {
@@ -427,6 +430,8 @@ function emitSyncState() {
         dirty: Boolean(doc?.dirty),
         offline: !navigator.onLine,
         syncing: syncingNow,
+        remoteUpdate: Boolean(doc && remoteNewerFiles.has(doc.id)),
+        isDrive: Boolean(doc?.source === "gdrive" && doc?.driveId),
       },
     }),
   );
@@ -482,6 +487,211 @@ function sendEmptyState() {
   emitSyncState();
 }
 
+function isRemoteNewer(remoteTime, localTime) {
+  if (!remoteTime) return false;
+  if (!localTime) return true;
+  if (remoteTime === localTime) return false;
+  const r = Date.parse(remoteTime);
+  const l = Date.parse(localTime);
+  if (Number.isNaN(r) || Number.isNaN(l)) {
+    return remoteTime !== localTime;
+  }
+  return r > l;
+}
+
+function showConfirmModal({ title, message, buttons }) {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "ps-web-modal-backdrop";
+    const modal = document.createElement("div");
+    modal.className = "ps-web-modal";
+    modal.setAttribute("role", "alertdialog");
+    modal.setAttribute("aria-modal", "true");
+
+    const heading = document.createElement("h2");
+    heading.textContent = title;
+    const body = document.createElement("p");
+    body.textContent = message;
+
+    const actions = document.createElement("div");
+    actions.className = "ps-web-actions";
+
+    const finish = (id) => {
+      backdrop.remove();
+      resolve(id);
+    };
+
+    for (const spec of buttons) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = spec.className || "ps-web-btn";
+      btn.textContent = spec.label;
+      btn.onclick = () => finish(spec.id);
+      actions.append(btn);
+    }
+
+    backdrop.addEventListener("mousedown", (event) => {
+      if (event.target === backdrop) finish("cancel");
+    });
+
+    modal.append(heading, body, actions);
+    backdrop.append(modal);
+    document.body.append(backdrop);
+  });
+}
+
+async function reloadActiveFileWithDoc(filePath, freshDoc, { toastMessage } = {}) {
+  const snap = filePath === activeFile ? await requestSnapshot(false) : null;
+  const ws = getWorkspace(state.activeWorkspace);
+  const entry = ws?.openFiles.find((f) => f.path === filePath);
+  const viewState = {
+    page: snap?.viewState?.page ?? entry?.page ?? 1,
+    scale: validScale(snap?.viewState?.scale ?? entry?.scale) ?? "auto",
+    left: snap?.viewState?.left ?? entry?.left ?? null,
+    top: snap?.viewState?.top ?? entry?.top ?? null,
+    scrollMode: validScrollMode(snap?.viewState?.scrollMode ?? entry?.scrollMode),
+    spreadMode: validSpreadMode(snap?.viewState?.spreadMode ?? entry?.spreadMode),
+  };
+  openDocs.set(filePath, freshDoc);
+  remoteNewerFiles.delete(filePath);
+  if (filePath === activeFile) {
+    postToViewer({
+      type: "load",
+      ...freshDoc.viewPayload(),
+      filePath,
+      fileName: freshDoc.name,
+      page: viewState.page,
+      viewState,
+      keepSidebar: true,
+    });
+  }
+  emitSyncState();
+  if (toastMessage) {
+    toast(toastMessage);
+  }
+}
+
+async function downloadAndCacheDriveDoc(filePath, baseMeta = {}, { interactive = false, prefetchedMeta = null } = {}) {
+  const driveId = baseMeta.driveId || filePath.slice("gdrive:".length);
+  const ws = getWorkspace(state.activeWorkspace);
+  const { parsePdf } = await getPdfEngine();
+  const [bytes, remoteMeta] = await Promise.all([
+    gdrive.downloadFile(driveId, { interactive }),
+    prefetchedMeta ? Promise.resolve(prefetchedMeta) : gdrive.getFileMeta(driveId, { interactive: false }).catch(() => null),
+  ]);
+  const name = remoteMeta?.name || baseMeta.name || "document.pdf";
+  const relPath = baseMeta.relPath || name;
+  const folderId = baseMeta.folderId || ws?.folderId || null;
+  const modifiedTime = remoteMeta?.modifiedTime ?? baseMeta.modifiedTime ?? null;
+  await putCachedFile({ id: filePath, name, relPath, source: "gdrive", driveId, folderId, modifiedTime, bytes, dirty: false });
+  driveMetaCache.set(filePath, { name, relPath, driveId, folderId, modifiedTime });
+  return new BrowserPdfDoc(
+    filePath,
+    { name, relPath, source: "gdrive", driveId, folderId, modifiedTime },
+    bytes,
+    await parsePdf(bytes),
+  );
+}
+
+async function checkFileFreshness(filePath, { autoReload = true, silent = true } = {}) {
+  if (!filePath?.startsWith("gdrive:") || !navigator.onLine || !gdrive.getClientId() || !gdrive.isSignedIn() || freshnessCheckInFlight) {
+    return;
+  }
+  const doc = openDocs.get(filePath);
+  if (!doc || doc.source !== "gdrive" || !doc.driveId) {
+    return;
+  }
+  freshnessCheckInFlight = true;
+  lastFreshnessCheckAt = Date.now();
+  try {
+    const meta = await gdrive.getFileMeta(doc.driveId, { interactive: false });
+    if (meta?.modifiedTime && isRemoteNewer(meta.modifiedTime, doc.modifiedTime)) {
+      if (autoReload && !doc.dirty && filePath === activeFile) {
+        syncingNow = true;
+        emitSyncState();
+        try {
+          const freshDoc = await downloadAndCacheDriveDoc(filePath, doc, { interactive: false, prefetchedMeta: meta });
+          await reloadActiveFileWithDoc(filePath, freshDoc, { toastMessage: "Updated from Google Drive" });
+        } finally {
+          syncingNow = false;
+          emitSyncState();
+        }
+      } else {
+        remoteNewerFiles.set(filePath, meta.modifiedTime);
+        emitSyncState();
+        if (!silent || doc.dirty) {
+          toast("Newer version on Google Drive — tap Refresh to load");
+        }
+      }
+    } else if (meta?.modifiedTime) {
+      if (!doc.modifiedTime) {
+        doc.modifiedTime = meta.modifiedTime;
+        const cached = await getCachedFile(filePath).catch(() => null);
+        if (cached) {
+          await putCachedFile({ ...cached, modifiedTime: meta.modifiedTime }).catch(() => undefined);
+        }
+      }
+      remoteNewerFiles.delete(filePath);
+      emitSyncState();
+    }
+  } catch {
+    // Ignore transient offline/auth failures during background freshness check.
+  } finally {
+    freshnessCheckInFlight = false;
+  }
+}
+
+async function refreshActiveFileFromDrive({ interactive = true } = {}) {
+  if (!activeFile) return false;
+  const doc = openDocs.get(activeFile);
+  if (!doc || doc.source !== "gdrive" || !doc.driveId) {
+    toast("Refresh is only available for Google Drive PDFs");
+    return false;
+  }
+  if (!navigator.onLine) {
+    toast("You are offline — connect to Wi-Fi to refresh", "error");
+    return false;
+  }
+  if (!gdrive.isSignedIn()) {
+    if (!interactive) {
+      toast("Sign in to Google Drive to refresh");
+      return false;
+    }
+    try {
+      await gdrive.signIn({ interactive: true });
+    } catch (err) {
+      toast(err?.message || "Google sign-in failed", "error");
+      return false;
+    }
+  }
+  if (doc.dirty) {
+    const choice = await showConfirmModal({
+      title: "Discard local changes?",
+      message: `"${doc.name}" has unsaved edits on this iPad. Refreshing will discard them and load the version from Google Drive.`,
+      buttons: [
+        { id: "cancel", label: "Cancel", className: "ps-web-btn" },
+        { id: "load", label: "Load Drive Version", className: "ps-web-btn danger" },
+      ],
+    });
+    if (choice !== "load") {
+      return false;
+    }
+  }
+  syncingNow = true;
+  emitSyncState();
+  try {
+    const freshDoc = await downloadAndCacheDriveDoc(doc.id, doc, { interactive });
+    await reloadActiveFileWithDoc(doc.id, freshDoc, { toastMessage: "Refreshed from Google Drive" });
+    return true;
+  } catch (err) {
+    toast(`Refresh failed: ${err?.message || err}`, "error");
+    return false;
+  } finally {
+    syncingNow = false;
+    emitSyncState();
+  }
+}
+
 async function fetchOrLoadDoc(filePath, meta = {}) {
   const existing = openDocs.get(filePath);
   if (existing) {
@@ -515,21 +725,54 @@ async function fetchOrLoadDoc(filePath, meta = {}) {
     }
     if (navigator.onLine && gdrive.getClientId()) {
       try {
+        const baseMeta = {
+          name: mergedMeta.name || cached?.name || "document.pdf",
+          relPath: mergedMeta.relPath || cached?.relPath || mergedMeta.name || cached?.name || "document.pdf",
+          driveId,
+          folderId: mergedMeta.folderId || cached?.folderId || ws?.folderId || null,
+          modifiedTime: mergedMeta.modifiedTime || cached?.modifiedTime || null,
+        };
+        if (cached?.bytes && cached.modifiedTime && gdrive.isSignedIn()) {
+          const remoteMeta = await gdrive.getFileMeta(driveId, { interactive: false });
+          if (remoteMeta?.modifiedTime && !isRemoteNewer(remoteMeta.modifiedTime, cached.modifiedTime)) {
+            const bytes = new Uint8Array(cached.bytes);
+            const doc = new BrowserPdfDoc(
+              filePath,
+              {
+                name: cached.name,
+                relPath: cached.relPath || baseMeta.relPath,
+                source: "gdrive",
+                driveId,
+                folderId: cached.folderId ?? baseMeta.folderId,
+                modifiedTime: cached.modifiedTime,
+              },
+              bytes,
+              await parsePdf(bytes),
+            );
+            remoteNewerFiles.delete(filePath);
+            openDocs.set(filePath, doc);
+            return doc;
+          }
+          toast("Downloading updated PDF from Google Drive…");
+          const doc = await downloadAndCacheDriveDoc(filePath, baseMeta, { interactive: true, prefetchedMeta: remoteMeta });
+          remoteNewerFiles.delete(filePath);
+          openDocs.set(filePath, doc);
+          return doc;
+        }
         toast("Downloading from Google Drive…");
-        const bytes = await gdrive.downloadFile(driveId);
-        const name = mergedMeta.name || cached?.name || "document.pdf";
-        const relPath = mergedMeta.relPath || cached?.relPath || name;
-        const folderId = mergedMeta.folderId || cached?.folderId || ws?.folderId || null;
-        const modifiedTime = mergedMeta.modifiedTime || cached?.modifiedTime || null;
-        await putCachedFile({ id: filePath, name, relPath, source: "gdrive", driveId, folderId, modifiedTime, bytes, dirty: false });
-        const doc = new BrowserPdfDoc(filePath, { name, relPath, source: "gdrive", driveId, folderId, modifiedTime }, bytes, await parsePdf(bytes));
+        const doc = await downloadAndCacheDriveDoc(filePath, baseMeta, { interactive: true });
+        remoteNewerFiles.delete(filePath);
         openDocs.set(filePath, doc);
         return doc;
       } catch (err) {
         if (!cached) {
           throw err;
         }
-        toast("Offline — opened cached copy");
+        if (err?.message === "AUTH_REQUIRED") {
+          toast("Drive sign-in expired — opened cached copy (tap Refresh to sync)");
+        } else {
+          toast("Offline — opened cached copy");
+        }
       }
     }
     if (cached?.bytes) {
@@ -564,6 +807,7 @@ async function fetchOrLoadDoc(filePath, meta = {}) {
 
 async function loadFileIntoViewer(filePath, meta = {}) {
   const mergedMeta = { ...(driveMetaCache.get(filePath) || {}), ...meta };
+  const wasOpen = openDocs.has(filePath);
   let doc;
   try {
     doc = await fetchOrLoadDoc(filePath, mergedMeta);
@@ -597,6 +841,9 @@ async function loadFileIntoViewer(filePath, meta = {}) {
     viewState,
   });
   emitSyncState();
+  if (wasOpen && doc.source === "gdrive" && navigator.onLine && gdrive.isSignedIn()) {
+    void checkFileFreshness(filePath, { autoReload: !doc.dirty, silent: true });
+  }
   return true;
 }
 
@@ -630,8 +877,32 @@ async function saveActiveFile() {
           return true;
         }
         try {
-          await gdrive.uploadFile(doc.driveId, outBytes);
+          const remoteMeta = await gdrive.getFileMeta(doc.driveId, { interactive: true }).catch(() => null);
+          if (remoteMeta?.modifiedTime && isRemoteNewer(remoteMeta.modifiedTime, doc.modifiedTime)) {
+            const choice = await showConfirmModal({
+              title: "Newer version on Google Drive",
+              message: `"${doc.name}" was updated on Google Drive since you opened it on this iPad. Load Drive's version or overwrite it with your iPad edits?`,
+              buttons: [
+                { id: "cancel", label: "Cancel", className: "ps-web-btn" },
+                { id: "overwrite", label: "Overwrite Drive", className: "ps-web-btn danger" },
+                { id: "load-remote", label: "Load Drive Version", className: "ps-web-btn primary" },
+              ],
+            });
+            if (choice === "load-remote") {
+              const freshDoc = await downloadAndCacheDriveDoc(doc.id, doc, { interactive: true, prefetchedMeta: remoteMeta });
+              await reloadActiveFileWithDoc(doc.id, freshDoc, { toastMessage: "Loaded newer version from Google Drive" });
+              return false;
+            }
+            if (choice !== "overwrite") {
+              doc.dirty = true;
+              return false;
+            }
+          }
+          const uploaded = await gdrive.uploadFile(doc.driveId, outBytes, { interactive: true });
+          const nextModifiedTime = uploaded?.modifiedTime ?? remoteMeta?.modifiedTime ?? new Date().toISOString();
           doc.dirty = false;
+          doc.modifiedTime = nextModifiedTime;
+          remoteNewerFiles.delete(doc.id);
           await putCachedFile({
             id: doc.id,
             name: doc.name,
@@ -639,7 +910,7 @@ async function saveActiveFile() {
             source: "gdrive",
             driveId: doc.driveId,
             folderId: doc.folderId,
-            modifiedTime: doc.modifiedTime ?? null,
+            modifiedTime: nextModifiedTime,
             bytes: outBytes,
             dirty: false,
           });
@@ -683,10 +954,21 @@ async function syncOfflineFiles() {
   let synced = 0;
   for (const item of dirty) {
     try {
-      await gdrive.uploadFile(item.driveId, new Uint8Array(item.bytes));
-      await putCachedFile({ ...item, dirty: false });
+      const remoteMeta = await gdrive.getFileMeta(item.driveId, { interactive: false }).catch(() => null);
+      if (remoteMeta?.modifiedTime && isRemoteNewer(remoteMeta.modifiedTime, item.modifiedTime)) {
+        remoteNewerFiles.set(item.id, remoteMeta.modifiedTime);
+        toast(`Drive has a newer copy of ${item.name} — tap Save or Refresh to resolve`);
+        continue;
+      }
+      const uploaded = await gdrive.uploadFile(item.driveId, new Uint8Array(item.bytes), { interactive: false });
+      const nextModifiedTime = uploaded?.modifiedTime ?? item.modifiedTime ?? new Date().toISOString();
+      await putCachedFile({ ...item, modifiedTime: nextModifiedTime, dirty: false });
+      remoteNewerFiles.delete(item.id);
       const openDoc = openDocs.get(item.id);
-      if (openDoc) openDoc.dirty = false;
+      if (openDoc) {
+        openDoc.dirty = false;
+        openDoc.modifiedTime = nextModifiedTime;
+      }
       synced++;
     } catch {
       // Leave dirty for next online retry
@@ -1175,7 +1457,7 @@ async function downloadWorkspaceOffline(ws, pdfs, { onProgress, isCancelled }) {
       skipped++;
       continue;
     }
-    if (cached && (!pdf.modifiedTime || !cached.modifiedTime || cached.modifiedTime === pdf.modifiedTime)) {
+    if (cached && (!pdf.modifiedTime || (cached.modifiedTime && cached.modifiedTime === pdf.modifiedTime))) {
       skipped++;
       continue;
     }
@@ -1211,6 +1493,27 @@ async function downloadWorkspaceOffline(ws, pdfs, { onProgress, isCancelled }) {
           dirty: false,
         };
         await putCachedFile(record);
+        const openDoc = openDocs.get(pdf.path);
+        if (openDoc && !openDoc.dirty) {
+          openDocs.delete(pdf.path);
+          if (pdf.path === activeFile) {
+            const { parsePdf } = await getPdfEngine();
+            const freshDoc = new BrowserPdfDoc(
+              pdf.path,
+              {
+                name: record.name,
+                relPath: record.relPath,
+                source: "gdrive",
+                driveId: record.driveId,
+                folderId: record.folderId,
+                modifiedTime: record.modifiedTime,
+              },
+              bytes,
+              await parsePdf(bytes),
+            );
+            void reloadActiveFileWithDoc(pdf.path, freshDoc, { toastMessage: `Updated ${pdf.name} from Google Drive` });
+          }
+        }
         downloaded++;
         cachedItem = {
           id: pdf.path,
@@ -1385,12 +1688,19 @@ function openIpadHubModal() {
     }
   }
 
-  function makeOfflineBadge(path, doc) {
+  function makeOfflineBadge(path, doc, remoteModifiedTime = null) {
     const cached = cachedMap.get(path);
     if (cached?.dirty || doc?.dirty) {
       const b = document.createElement("span");
       b.className = "ps-hub-badge-dirty";
       b.textContent = "Unsynced";
+      return b;
+    }
+    const remoteTime = remoteModifiedTime ?? driveMetaCache.get(path)?.modifiedTime ?? null;
+    if (cached && remoteTime && isRemoteNewer(remoteTime, cached.modifiedTime)) {
+      const b = document.createElement("span");
+      b.className = "ps-hub-badge-update";
+      b.textContent = "Update";
       return b;
     }
     if (cached) {
@@ -1606,6 +1916,20 @@ function openIpadHubModal() {
         };
         row.append(main);
         if (badge) row.append(badge);
+        if (entry.path === activeFile && entry.path.startsWith("gdrive:")) {
+          const refreshRowBtn = document.createElement("button");
+          refreshRowBtn.type = "button";
+          refreshRowBtn.className = "ps-hub-refresh-btn";
+          refreshRowBtn.title = "Refresh from Google Drive";
+          refreshRowBtn.setAttribute("aria-label", "Refresh from Google Drive");
+          refreshRowBtn.textContent = "↻";
+          refreshRowBtn.onclick = (e) => {
+            e.stopPropagation();
+            close();
+            void refreshActiveFileFromDrive({ interactive: true });
+          };
+          row.append(refreshRowBtn);
+        }
         row.append(meta, closeFileBtn);
         list.append(row);
       }
@@ -1678,7 +2002,7 @@ function openIpadHubModal() {
           sub.textContent = pdf.relPath;
           left.append(sub);
         }
-        const badge = makeOfflineBadge(pdf.path, openDocs.get(pdf.path));
+        const badge = makeOfflineBadge(pdf.path, openDocs.get(pdf.path), pdf.modifiedTime);
         const meta = document.createElement("span");
         meta.className = "ps-hub-row-meta";
         meta.textContent = !navigator.onLine && !isCached ? "Online only" : "Open";
@@ -1867,6 +2191,8 @@ async function handleViewerMessage(msg) {
     case "command": {
       if (msg.command === "workbench.action.files.save") {
         await saveActiveFile();
+      } else if (msg.command === "pdf-editor.refreshFromDrive") {
+        await refreshActiveFileFromDrive({ interactive: true });
       } else if (msg.command === "undo") {
         performUndoRedo(false);
       } else if (msg.command === "redo") {
@@ -1967,6 +2293,8 @@ globalThis.pdfStudio = {
         return closeSpecificFile(args[0]);
       case "shell:save-active":
         return saveActiveFile();
+      case "shell:refresh-drive":
+        return refreshActiveFileFromDrive({ interactive: true });
       case "shell:export-active":
         return exportActivePdf();
       case "shell:toggle-toolbar":
@@ -2026,9 +2354,30 @@ globalThis.pdfStudio = {
   },
 };
 
+function maybeCheckActiveFreshness() {
+  if (!activeFile || !activeFile.startsWith("gdrive:") || !navigator.onLine || !gdrive.isSignedIn()) {
+    return;
+  }
+  if (Date.now() - lastFreshnessCheckAt < 10_000) {
+    return;
+  }
+  void checkFileFreshness(activeFile, { autoReload: true, silent: true });
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    maybeCheckActiveFreshness();
+  }
+});
+
+window.addEventListener("focus", () => {
+  maybeCheckActiveFreshness();
+});
+
 window.addEventListener("online", () => {
   emitSyncState();
   void syncOfflineFiles();
+  maybeCheckActiveFreshness();
 });
 window.addEventListener("offline", () => emitSyncState());
 

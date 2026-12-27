@@ -9,12 +9,12 @@ import { MARK_STYLES } from "./geometry.mjs";
 
 /** The tools that share one toolbar button with a flyout. */
 export const TOOL_GROUPS = {
-  markup: ["highlight", "underline", "strikeout", "squiggly"],
+  markup: ["highlight", "marker", "underline", "strikeout", "squiggly"],
   draw: ["ink", "shape", "eraser", "line", "arrow", "square", "circle"],
   // Modelled on Acrobat's Fill & Sign, which can add text too; pictures are placed the same way.
   insert: ["freetext", "image", "signature", "check", "cross", "dot"],
 };
-export const TEXT_MARKS = TOOL_GROUPS.markup;
+export const TEXT_MARKS = ["highlight", "underline", "strikeout", "squiggly"];
 export const DRAG_TOOLS = ["ink", "shape", "line", "arrow", "square", "circle"];
 
 /** Text-box fonts: the PDF standard three, then those in resources/fonts (src/pdf/fonts.ts embeds them). */
@@ -23,15 +23,18 @@ export const FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 24, 32, 48];
 export const STROKE_WIDTHS = [1, 2, 3, 5, 8];
 /** Line widths for underlines and strikethroughs (marks from other apps may have none: theirs follows the text size). */
 export const MARK_WIDTHS = [0.5, 1, 2, 3];
+/** Bar heights (in PDF points) for the straight-line freehand highlighter. */
+export const MARKER_HEIGHTS = [6, 8, 10, 12, 16, 22];
 export { MARK_STYLES };
 
-const STICKY_BY_DEFAULT = new Set(["ink", "shape", "eraser"]);
+const STICKY_BY_DEFAULT = new Set(["ink", "shape", "eraser", "marker"]);
 const [YELLOW, RED] = [presetColor("Yellow", PALETTES.markup[0].color), presetColor("Red", "#FF453A")];
 const STYLE_DEFAULTS = {
   note: { color: YELLOW },
   freetext: { color: "#000000", font: { family: "Helvetica", size: 12 } },
   // Text marks at 70%: highlights are multiplied into the page as a lighter wash that keeps the text crisp.
   highlight: { color: YELLOW, opacity: 0.7 },
+  marker: { color: YELLOW, width: 12, opacity: 0.7 },
   underline: { color: RED, width: 1, opacity: 0.7 },
   strikeout: { color: RED, width: 1, opacity: 0.7 },
   squiggly: { color: RED, width: 1, opacity: 0.7 },
@@ -68,12 +71,75 @@ if (storedStyles.freetext?.font) {
   const { bold: _bold, italic: _italic, ...font } = storedStyles.freetext.font;
   storedStyles.freetext = { ...storedStyles.freetext, font };
 }
+function sanitizeFreetextStyle(style) {
+  if (!style || typeof style !== "object") {
+    return null;
+  }
+  const out = {};
+  if (typeof style.color === "string" && /^#[0-9A-Fa-f]{6}$/u.test(style.color)) {
+    out.color = style.color.toUpperCase();
+  }
+  if (style.font && typeof style.font === "object") {
+    const font = {};
+    if (typeof style.font.family === "string" && style.font.family.trim()) {
+      font.family = style.font.family.trim();
+    }
+    if (typeof style.font.size === "number" && Number.isFinite(style.font.size) && style.font.size >= 4 && style.font.size <= 200) {
+      font.size = style.font.size;
+    }
+    if (Object.keys(font).length) {
+      out.font = font;
+    }
+  }
+  if (typeof style.opacity === "number" && Number.isFinite(style.opacity) && style.opacity >= 0.1 && style.opacity <= 1) {
+    out.opacity = style.opacity;
+  }
+  if (style.align === "center" || style.align === "right") {
+    out.align = style.align;
+  }
+  if (style.vertical === true) {
+    out.vertical = true;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function cloneFreetextStyle(style) {
+  return {
+    ...style,
+    font: { ...STYLE_DEFAULTS.freetext.font, ...(style?.font ?? {}) },
+  };
+}
+
+function mergeFreetextStyle(base, override) {
+  if (!override) {
+    return cloneFreetextStyle(base);
+  }
+  return {
+    ...STYLE_DEFAULTS.freetext,
+    color: override.color ?? base.color,
+    font: { ...STYLE_DEFAULTS.freetext.font, ...base.font, ...(override.font ?? {}) },
+    ...(override.opacity !== undefined && { opacity: override.opacity }),
+    ...(override.align && { align: override.align }),
+    ...(override.vertical && { vertical: true }),
+  };
+}
+
 const currentStyles = Object.fromEntries(Object.entries(STYLE_DEFAULTS).map(([name, style]) => [name, { ...style, ...storedStyles[name] }]));
+let globalFreetextStyle = cloneFreetextStyle(currentStyles.freetext);
+currentStyles.freetext = cloneFreetextStyle(globalFreetextStyle);
 
 /** The color palette offered for a tool or an annotation kind. */
-export const paletteFor = (name) => (["freetext", "signature", "check", "cross", "dot"].includes(name) ? PALETTES.text : TEXT_MARKS.includes(name) || name === "note" ? PALETTES.markup : PALETTES.ink);
+export const paletteFor = (name) =>
+  ["freetext", "signature", "check", "cross", "dot"].includes(name)
+    ? PALETTES.text
+    : TEXT_MARKS.includes(name) || name === "marker" || name === "note"
+      ? PALETTES.markup
+      : PALETTES.ink;
 
 const toolWatchers = new Set();
+const freetextWatchers = new Set();
+let perDocumentFreetext = false;
+let docFreetextStyle = null;
 let active = "select";
 let returnTool = null;
 /** Per group, the tool its toolbar button shows: the one used last. */
@@ -97,6 +163,23 @@ export const isSticky = (name) => pref("keepTool", {})[name] ?? STICKY_BY_DEFAUL
 
 export function onToolChange(callback) {
   toolWatchers.add(callback);
+}
+
+export function onFreetextStyleChange(callback) {
+  freetextWatchers.add(callback);
+}
+
+export function documentTextStyle() {
+  return perDocumentFreetext && docFreetextStyle ? sanitizeFreetextStyle(docFreetextStyle) : null;
+}
+
+export function setDocumentTextStyle(style, { perDocument = false } = {}) {
+  perDocumentFreetext = Boolean(perDocument);
+  docFreetextStyle = perDocumentFreetext ? sanitizeFreetextStyle(style) : null;
+  currentStyles.freetext = perDocumentFreetext
+    ? mergeFreetextStyle(globalFreetextStyle, docFreetextStyle)
+    : cloneFreetextStyle(globalFreetextStyle);
+  announce();
 }
 
 const announce = () => toolWatchers.forEach((callback) => callback(active));
@@ -150,11 +233,38 @@ export function setSticky(name, sticky) {
   announce();
 }
 
-const overridesOf = (name) =>
-  Object.fromEntries(Object.entries(currentStyles[name]).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(STYLE_DEFAULTS[name][key])));
+const overridesOf = (name) => {
+  const style = name === "freetext" && perDocumentFreetext ? globalFreetextStyle : currentStyles[name];
+  return Object.fromEntries(Object.entries(style).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(STYLE_DEFAULTS[name][key])));
+};
 
 export function setToolStyle(name, change) {
-  currentStyles[name] = { ...currentStyles[name], ...change };
+  if (name === "freetext" && perDocumentFreetext) {
+    const next = {
+      ...currentStyles.freetext,
+      ...change,
+      ...(change.font && { font: { ...currentStyles.freetext.font, ...change.font } }),
+    };
+    if ("align" in change && !change.align) {
+      delete next.align;
+    }
+    if ("vertical" in change && !change.vertical) {
+      delete next.vertical;
+    }
+    currentStyles.freetext = next;
+    docFreetextStyle = sanitizeFreetextStyle(next);
+    freetextWatchers.forEach((callback) => callback(docFreetextStyle));
+    announce();
+    return;
+  }
+  currentStyles[name] = {
+    ...currentStyles[name],
+    ...change,
+    ...(change.font && { font: { ...currentStyles[name].font, ...change.font } }),
+  };
+  if (name === "freetext") {
+    globalFreetextStyle = cloneFreetextStyle(currentStyles.freetext);
+  }
   setPref("styles", Object.fromEntries(Object.keys(currentStyles).map((key) => [key, overridesOf(key)]).filter(([, diff]) => Object.keys(diff).length)));
   announce();
 }
@@ -166,7 +276,7 @@ const SIGN_MARKS = { check: ["ink", "Checkmark"], cross: ["ink", "Cross"], dot: 
 /** The model fields of an annotation made with `name`, in its current style (a mark's `style` shapes it when placed, see pointer.mjs). */
 export function fieldsFor(name) {
   const { color, width, opacity, font, fill, style, align, vertical } = currentStyles[name];
-  const [kind, subject] = SIGN_MARKS[name] ?? [name === "arrow" ? "line" : name === "shape" ? "ink" : name];
+  const [kind, subject] = SIGN_MARKS[name] ?? [name === "arrow" ? "line" : name === "shape" ? "ink" : name === "marker" ? "highlight" : name];
   return {
     kind,
     subtype: SUBTYPE_OF[kind],

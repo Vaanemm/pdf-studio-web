@@ -30,24 +30,24 @@ let barEl = null;
 let widthPopEl = null;
 let imagePopEl = null;
 let lastPencilTool = pref("pencilTool", "ink");
-if (!["ink", "shape", "highlight", "eraser"].includes(lastPencilTool)) {
+if (!["ink", "shape", "highlight", "marker", "eraser"].includes(lastPencilTool)) {
   lastPencilTool = "ink";
 }
 let lastWritingTool = pref("pencilWritingTool", "ink");
-if (!["ink", "shape", "highlight"].includes(lastWritingTool)) {
+if (!["ink", "shape", "highlight", "marker"].includes(lastWritingTool)) {
   lastWritingTool = "ink";
 }
-let syncState = { dirty: false, offline: !navigator.onLine, syncing: false };
+let syncState = { dirty: false, offline: !navigator.onLine, syncing: false, remoteUpdate: false, isDrive: false };
 
 export const activePencilTool = () => lastPencilTool;
 export const previousWritingTool = () => lastWritingTool;
 
 export function setLastPencilTool(tool) {
-  if (tool === "ink" || tool === "shape" || tool === "highlight") {
+  if (tool === "ink" || tool === "shape" || tool === "highlight" || tool === "marker") {
     lastWritingTool = tool;
     setPref("pencilWritingTool", tool);
   }
-  if (["ink", "shape", "highlight", "eraser"].includes(tool) && lastPencilTool !== tool) {
+  if (["ink", "shape", "highlight", "marker", "eraser"].includes(tool) && lastPencilTool !== tool) {
     lastPencilTool = tool;
     setPref("pencilTool", tool);
     refreshBar();
@@ -75,10 +75,10 @@ function isTouchDevice() {
 
 function currentColorTarget() {
   const active = activeTool();
-  if (active === "ink" || active === "shape" || active === "highlight") {
+  if (active === "ink" || active === "shape" || active === "highlight" || active === "marker") {
     return active;
   }
-  if (lastPencilTool === "ink" || lastPencilTool === "shape" || lastPencilTool === "highlight") {
+  if (lastPencilTool === "ink" || lastPencilTool === "shape" || lastPencilTool === "highlight" || lastPencilTool === "marker") {
     return lastPencilTool;
   }
   return "ink";
@@ -323,7 +323,7 @@ function mountBar() {
         if (name === "ink" || name === "shape") {
           ensureOpaquePen();
         }
-        if (name === "ink" || name === "shape" || name === "highlight" || name === "eraser") {
+        if (name === "ink" || name === "shape" || name === "highlight" || name === "marker" || name === "eraser") {
           setLastPencilTool(name);
         }
         if (activeTool() !== name) {
@@ -353,7 +353,7 @@ function mountBar() {
       onmousedown: (event) => event.preventDefault(),
       onclick: () => {
         const target = currentColorTarget();
-        setToolStyle(target, { color, ...(target !== "highlight" && { opacity: 1 }) });
+        setToolStyle(target, { color, ...(target !== "highlight" && target !== "marker" && { opacity: 1 }) });
         if (activeTool() !== target) {
           setLastPencilTool(target);
           chooseTool(target);
@@ -372,7 +372,7 @@ function mountBar() {
   });
   const applyCustomColor = () => {
     const target = currentColorTarget();
-    setToolStyle(target, { color: customInput.value, ...(target !== "highlight" && { opacity: 1 }) });
+    setToolStyle(target, { color: customInput.value, ...(target !== "highlight" && target !== "marker" && { opacity: 1 }) });
     if (activeTool() !== target) {
       setLastPencilTool(target);
       chooseTool(target);
@@ -437,9 +437,20 @@ function mountBar() {
   });
   saveBtn.append(saveDot);
 
+  let refreshBtn = null;
   let filesBtn;
   let wsNameEl = null;
   if (globalThis.__PDF_STUDIO_WEB__) {
+    const refreshDot = h("span", { className: "pdf-pencil-dot", "aria-hidden": "true" });
+    refreshBtn = iconNode("button", ICON.refresh, {
+      type: "button",
+      className: "pdf-pencil-btn pdf-pencil-refresh",
+      title: "Refresh from Google Drive",
+      "aria-label": "Refresh from Google Drive",
+      onmousedown: (event) => event.preventDefault(),
+      onclick: () => window.pdfStudio?.invoke("shell:refresh-drive"),
+    });
+    refreshBtn.append(refreshDot);
     wsNameEl = h("span", { className: "pdf-pencil-ws-name" }, "Workspaces");
     filesBtn = iconNode("button", ICON.folder, {
       type: "button",
@@ -491,7 +502,7 @@ function mountBar() {
     });
   }
 
-  barEl.append(undoBtn, redoBtn, saveBtn, filesBtn);
+  barEl.append(undoBtn, redoBtn, saveBtn, ...(refreshBtn ? [refreshBtn] : []), filesBtn);
   barEl._toolButtons = toolButtons;
   barEl._swatches = swatches;
   barEl._customSwatch = customSwatch;
@@ -500,6 +511,7 @@ function mountBar() {
   barEl._widthDot = widthDot;
   barEl._saveBtn = saveBtn;
   barEl._saveDot = saveDot;
+  barEl._refreshBtn = refreshBtn;
 
   document.body.append(barEl);
   document.addEventListener(
@@ -574,15 +586,24 @@ function refreshBar() {
       : syncState.dirty
         ? "Unsaved changes — tap to save"
         : "Saved";
+
+  if (barEl._refreshBtn) {
+    barEl._refreshBtn.dataset.update = syncState.remoteUpdate ? "available" : "";
+    barEl._refreshBtn.classList.toggle("spinning", Boolean(syncState.syncing));
+    barEl._refreshBtn.disabled = !syncState.isDrive;
+    barEl._refreshBtn.title = syncState.remoteUpdate
+      ? "Newer version on Google Drive — tap to refresh"
+      : "Refresh from Google Drive";
+  }
 }
 
 export function setupPencilUi() {
   ensureOpaquePen();
   onToolChange((tool) => {
-    if (tool === "ink" || tool === "shape" || tool === "highlight") {
+    if (tool === "ink" || tool === "shape" || tool === "highlight" || tool === "marker") {
       lastWritingTool = tool;
     }
-    if (["ink", "shape", "highlight", "eraser"].includes(tool)) {
+    if (["ink", "shape", "highlight", "marker", "eraser"].includes(tool)) {
       lastPencilTool = tool;
     }
     refreshBar();

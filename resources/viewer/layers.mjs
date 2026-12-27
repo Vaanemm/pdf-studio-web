@@ -367,6 +367,22 @@ export const htmlLayer = (index) => pageLayers.get(index)?.ui;
 /** 0-based index of the page taking up most of the view. */
 export const currentPage = () => (pdfViewer()?.currentPageNumber ?? 1) - 1;
 
+/** Signature of a scale-1 viewport's geometry; changes when pdf.js replaces defaultViewport with a page's real pdfPage or rotates it. */
+function viewportKey(viewport) {
+  return viewport ? `${viewport.width},${viewport.height},${viewport.rotation},${viewport.transform.join(",")}` : null;
+}
+
+/** Redraw a page's overlays once its real pdfPage is loaded or whenever its scale-1 viewport geometry changes. */
+function syncViewport(index, layers, view = pageView(index)) {
+  if (pageLayers.get(index) !== layers || !view?.pdfPage) {
+    return;
+  }
+  const key = viewportKey(view.viewport?.clone({ scale: 1 }));
+  if (key && key !== layers.viewportKey) {
+    redraw(index);
+  }
+}
+
 function mount({ div, markup, draw, ui }) {
   if (div.lastElementChild !== ui || draw.nextElementSibling !== ui || markup.nextElementSibling !== draw) {
     div.append(markup, draw, ui);
@@ -379,6 +395,7 @@ export function attachLayers(view) {
   const known = pageLayers.get(index);
   if (known?.div === view.div) {
     mount(known);
+    syncViewport(index, known, view);
     return;
   }
   known?.observer.disconnect();
@@ -387,7 +404,11 @@ export function attachLayers(view) {
     markup: svg("svg", { class: "pdf-markup-layer", preserveAspectRatio: "none" }),
     draw: svg("svg", { class: "pdf-draw-layer", preserveAspectRatio: "none" }),
     ui: h("div", { className: "pdf-ui-layer", dataset: { page: String(index) } }),
-    observer: new MutationObserver(() => mount(layers)),
+    viewportKey: null,
+    observer: new MutationObserver(() => {
+      mount(layers);
+      syncViewport(index, layers);
+    }),
   };
   layers.observer.observe(view.div, { childList: true });
   pageLayers.set(index, layers);
@@ -413,6 +434,13 @@ export function attachAllLayers() {
   }
 }
 
+/** Redraw any attached page whose pdf.js viewport changed since its overlays were last drawn. */
+export function syncAllLayers() {
+  for (const [index, layers] of pageLayers) {
+    syncViewport(index, layers);
+  }
+}
+
 // --- Redrawing -------------------------------------------------------------------------
 
 const withPreview = (a) => (livePatches.has(a.id) ? { ...a, ...livePatches.get(a.id) } : a);
@@ -426,16 +454,31 @@ export function redrawAll() {
 /** Rebuild a page's overlays from the threads, drafts, live previews, selection and hover. */
 export function redraw(index) {
   const layers = pageLayers.get(index);
-  const viewport = baseViewport(index);
-  if (!layers || !viewport) {
+  if (!layers) {
     return;
   }
-  for (const layer of [layers.markup, layers.draw]) {
-    layer.setAttribute("viewBox", `0 0 ${viewport.width} ${viewport.height}`);
-    layer.replaceChildren();
-  }
+  const view = pageView(index);
+  const viewport = view?.pdfPage ? view.viewport?.clone({ scale: 1 }) : null;
   // Leave the inline text editor where it is: taking it out of the DOM, even briefly, would blur it.
   const editor = layers.ui.querySelector(":scope > .pdf-textbox-editor");
+  if (!viewport) {
+    layers.viewportKey = null;
+    layers.markup.replaceChildren();
+    layers.draw.replaceChildren();
+    for (const child of [...layers.ui.children]) {
+      if (child !== editor) {
+        child.remove();
+      }
+    }
+    return;
+  }
+  layers.viewportKey = viewportKey(viewport);
+  for (const layer of [layers.markup, layers.draw]) {
+    layer.setAttribute("viewBox", `0 0 ${viewport.width} ${viewport.height}`);
+    layer.setAttribute("width", String(viewport.width));
+    layer.setAttribute("height", String(viewport.height));
+    layer.replaceChildren();
+  }
   for (const child of [...layers.ui.children]) {
     if (child !== editor) {
       child.remove();

@@ -227,6 +227,11 @@ export const ICON = {
   note: svgIcon(outline("M2.5 2.5h11v8h-5l-3.5 3v-3h-2.5Z") + outline("M5 5.5h6M5 8h4")),
   freetext: svgIcon(`<rect x="2" y="2.5" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.2"/>` + outline("M5 5.5h6M8 5.5v5.5")),
   highlight: svgIcon(outline("M9.8 2.2 13.8 6.2 8.4 11.6 4.4 7.6Z") + outline("M4.4 7.6 3 11l2 2 3.4-1.4") + outline("M1.5 14.5h5")),
+  marker: svgIcon(
+    `<rect x="1.5" y="10.2" width="13" height="3.6" rx="1.2" fill="currentColor" opacity="0.35"/>` +
+    outline("M8.8 1.8 12.2 5.2 7.2 10.2 3.8 6.8Z", 1.2) +
+    outline("M3.8 6.8 2.6 9.8 5.6 8.6", 1.2),
+  ),
   underline: svgIcon(outline("M4.5 2.5v4.5a3.5 3.5 0 0 0 7 0V2.5M3 14h10")),
   strikeout: svgIcon(outline("M11.3 3.5C10.7 2.7 9.6 2.2 8 2.2c-2 0-3.3 1-3.3 2.4 0 1 .6 1.7 1.6 2.2M10.5 9.2c.6.4.9 1 .9 1.6 0 1.6-1.4 2.7-3.4 2.7-1.9 0-3.2-.7-3.7-2M2 8h12")),
   // Just a loopy line: drawing a pen here would look too much like the marker.
@@ -240,6 +245,7 @@ export const ICON = {
   undo: svgIcon(outline("M4.2 6.5H10a3.5 3.5 0 0 1 0 7H7.5") + outline("M6.4 4.2 4 6.5l2.4 2.3")),
   redo: svgIcon(outline("M11.8 6.5H6a3.5 3.5 0 0 0 0 7h2.5") + outline("M9.6 4.2 12 6.5l-2.4 2.3")),
   folder: svgIcon(outline("M2 4.2a1.2 1.2 0 0 1 1.2-1.2H6l1.4 1.6h5.4A1.2 1.2 0 0 1 14 5.8v6.2a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 12Z")),
+  refresh: svgIcon(outline("M13.5 8a5.5 5.5 0 1 1-1.4-3.7") + outline("M12.5 2v2.8H9.7")),
   save: svgIcon(outline("M3 2.5h8l2.5 2.5v8.5H3Z") + outline("M5.5 2.5v3.5h4.5V2.5") + outline("M5 13.5V9.5h6v4")),
   line: svgIcon(outline("M2.5 13.5 13.5 2.5")),
   arrow: svgIcon(outline("M2.5 13.5 13.5 2.5M7.5 2.5h6v6")),

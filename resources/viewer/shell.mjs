@@ -1,7 +1,7 @@
 /**
  * Minimalist keyboard-first shell overlay for standalone PDF Studio.
  * Handles the Workspace Switcher (Alt+R / Ctrl+R), Quick File Switcher (Cmd+P),
- * distraction-free toolbar toggle (Cmd+B), empty state, and toast notifications.
+ * distraction-free toolbar toggle (Cmd+L), pages sidebar toggle (Cmd+B), empty state, and toast notifications.
  * Uses only `window.pdfStudio` so the same UI can run inside iPadOS WKWebView later.
  */
 
@@ -88,9 +88,11 @@ function setEmptyState(show, workspace) {
     ["Option+P", "Quick open / switch PDF"],
     ["Ctrl+Tab", "Hold to switch open PDFs"],
     ["Option+Tab", "Hold to switch workspaces"],
-    ["Cmd+B", "Toggle toolbar"],
-    ["M / T / I", "Highlight / Text box / Image (clipboard)"],
-    ["Shift+I / Cmd+V", "Pick screenshot / Paste image"],
+    ["Cmd+B", "Toggle pages sidebar"],
+    ["Cmd+L", "Toggle toolbar"],
+    ["M / P / O / E", "Highlight / Pen / Smart shapes / Eraser"],
+    ["T / I / Shift+I", "Text box / Image (clipboard) / Pick image"],
+    ["Cmd+V", "Paste image from clipboard"],
     ["S / H", "Select / Hand (pan)"],
     ["Cmd+S", "Save directly to PDF"],
   ];
@@ -466,6 +468,7 @@ bridge?.on("shell-action", ({ action, payload }) => {
       break;
     case "toolbar-hidden":
       document.body.classList.toggle("pdf-studio-minimal", Boolean(payload?.hidden));
+      window.dispatchEvent(new CustomEvent("ps:layout-changed"));
       break;
     case "empty-state":
       setEmptyState(Boolean(payload?.show), payload?.workspace);
@@ -736,8 +739,15 @@ window.addEventListener(
       openWorkspacePicker();
       return;
     }
-    // Cmd+B -> Toggle toolbar
+    // Cmd+B -> Toggle pages sidebar
     if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.code === "KeyB") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      window.dispatchEvent(new CustomEvent("ps:toggle-sidebar"));
+      return;
+    }
+    // Cmd+L -> Toggle toolbar
+    if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.code === "KeyL") {
       event.preventDefault();
       event.stopImmediatePropagation();
       bridge?.invoke("shell:toggle-toolbar");

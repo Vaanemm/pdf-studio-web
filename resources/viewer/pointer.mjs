@@ -5,8 +5,8 @@
 import * as model from "./annotations.mjs";
 import { cardId, closeCard, hidePeek, openCard, queuePeek } from "./card.mjs";
 import { hasSelection, hideObjectBar, hideSelectionBar, markSelection, openThreadMenu, selectionMenu, showObjectBar, showSelectionBar, snapshotSelection, startNote } from "./commands.mjs";
-import { hostCommand, isTextInput, nameOf, pdfViewer } from "./core.mjs";
-import { bbox, fitBox, inQuads, markStrokes, moveBy, outlinePoints, polylineDistance, roundPt, smoothInkStroke } from "./geometry.mjs";
+import { hexToRgb, hostCommand, isTextInput, nameOf, pdfViewer } from "./core.mjs";
+import { bbox, fitBox, inQuads, lineToHighlightQuad, markStrokes, moveBy, outlinePoints, polylineDistance, roundPt, smoothInkStroke, snapMarkerLine } from "./geometry.mjs";
 import { askSignature, commitTextBox, editTextBox, insertPicture, newTextBox, pictureAt, signatureAt, storedSignature } from "./insert.mjs";
 import { canMove, hitTest, pageAt, pageNear, preview, setHovered, toPdfPoint, topmostAt } from "./layers.mjs";
 import { activePencilTool, notifyPenSeen, previousWritingTool, setLastPencilTool } from "./pencil.mjs";
@@ -240,7 +240,7 @@ function onPointerDown(event) {
     event.preventDefault();
     if (baseTool === "hand") {
       tool = activePencilTool();
-    } else if (baseTool === "ink" || baseTool === "shape" || baseTool === "highlight") {
+    } else if (baseTool === "ink" || baseTool === "shape" || baseTool === "highlight" || baseTool === "marker") {
       setLastPencilTool(baseTool);
     }
   }
@@ -280,6 +280,11 @@ function startToolPress(event, tool, point, { isPen = false } = {}) {
     stamp(tool, point);
   } else if (tool === "freetext") {
     startGesture(event, { kind: "textbox", page: point.page, origin: point, capture: true });
+  } else if (tool === "marker") {
+    if (!canEdit()) {
+      return;
+    }
+    startGesture(event, { kind: "marker", tool: "marker", page: point.page, origin: point, isPen, capture: true });
   } else if (tool === "eraser") {
     if (!canEdit()) {
       return;
@@ -330,10 +335,10 @@ function startToolPress(event, tool, point, { isPen = false } = {}) {
       isMarkupTool: isMarkup,
       scroller: scroller(),
     });
-    // Apple Pencil highlighting over diagrams, scanned slides, or blank areas draws a translucent freehand highlight stroke.
-    if (isPen && tool === "highlight" && !selSession.anchor && canEdit()) {
+    // Highlighting over non-selectable text, scanned slides, formulas, or diagrams falls back to a straight-line highlight bar.
+    if (tool === "highlight" && !selSession.anchor && canEdit()) {
       cancelTextSelection(selSession);
-      startGesture(event, { kind: "draw", tool: "freehand-highlight", page: point.page, origin: point, points: [point.x, point.y], isPen, capture: true });
+      startGesture(event, { kind: "marker", tool: "highlight", page: point.page, origin: point, isPen, capture: true });
       return;
     }
     startGesture(event, { kind: "text-select", id: isMarkup ? undefined : hit?.id, tool, page: point.page, origin: point, clickAction: "select", selSession, capture: true });
@@ -348,12 +353,18 @@ function onPointerMove(event) {
   if (event.pointerId !== undefined && event.pointerId !== gesture.pointerId) {
     return;
   }
-  const threshold = gesture.isPen && (gesture.tool === "ink" || gesture.tool === "shape" || gesture.tool === "freehand-highlight") ? 1.5 : DRAG_PX;
+  const threshold = gesture.isPen && (gesture.tool === "ink" || gesture.tool === "shape" || gesture.kind === "marker") ? 1.5 : DRAG_PX;
   if (!gesture.dragging && Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) < threshold) {
     return;
   }
   gesture.dragging = true;
   if (gesture.kind === "touch-textbox") {
+    return;
+  }
+  if (gesture.kind === "marker") {
+    const point = toPdfPoint(gesture.page, event.clientX, event.clientY);
+    const draft = markerDraft(gesture, point, event.shiftKey);
+    model.setDraft(draft ? [draft] : []);
     return;
   }
   if (gesture.kind === "text-select") {
@@ -410,7 +421,7 @@ function onPointerMove(event) {
     }
     return;
   }
-  if (gesture.kind === "draw" && (gesture.tool === "ink" || gesture.tool === "freehand-highlight")) {
+  if (gesture.kind === "draw" && gesture.tool === "ink") {
     let lastPoint;
     const smooth = Boolean(gesture.isPen || globalThis.__PDF_STUDIO_WEB__);
     for (const sample of coalescedOf(event)) {
@@ -483,20 +494,35 @@ function snappedShapeDraft(g, recognized) {
   return { ...model.create(shapeModelFields(g.page, recognized)), id: "pdf-drawing-draft" };
 }
 
+function markerStyle(tool) {
+  const marker = toolStyle("marker");
+  const source = tool === "highlight" ? toolStyle("highlight") : marker;
+  return {
+    color: hexToRgb(source.color),
+    opacity: source.opacity ?? 0.7,
+    height: marker?.width ?? 12,
+  };
+}
+
+function markerDraft(g, point, constrain) {
+  const line = snapMarkerLine(g.origin.x, g.origin.y, point.x, point.y, constrain);
+  if (!line) {
+    return null;
+  }
+  const style = markerStyle(g.tool);
+  const quads = lineToHighlightQuad(line[0], line[1], line[2], line[3], style.height);
+  if (!quads) {
+    return null;
+  }
+  return {
+    ...model.create({ kind: "highlight", subtype: "Highlight", page: g.page, color: style.color, opacity: style.opacity, quads, rect: bbox(quads) }),
+    id: "pdf-marker-draft",
+  };
+}
+
 /** The drawing in progress as a draft annotation; each call adds `point` to a pen stroke, and `constrain` (Shift) snaps lines to 45° steps. */
 function shapeDraft(g, point, constrain, { skipAppend = false, finalSmooth = false } = {}) {
   const smooth = Boolean(g.isPen || globalThis.__PDF_STUDIO_WEB__);
-  if (g.tool === "freehand-highlight") {
-    if (!skipAppend) {
-      appendInkPoint(g.points, point.x, point.y, { smooth });
-    }
-    const pts = finalSmooth ? smoothInkStroke(g.points) : [...g.points];
-    const base = {
-      ...model.create({ ...fieldsFor("ink"), page: g.page, color: fieldsFor("highlight").color, width: 14, opacity: 0.42, subject: "Highlight" }),
-      id: "pdf-drawing-draft",
-    };
-    return { ...base, ink: [pts], rect: bbox(pts) };
-  }
   const fields = fieldsFor(g.tool);
   const base = { ...model.create({ ...fields, page: g.page, ...((g.tool === "ink" || g.tool === "shape") && { opacity: 1 }) }), id: "pdf-drawing-draft" };
   if (g.tool === "ink" || g.tool === "shape") {
@@ -569,6 +595,18 @@ function onPointerUp(event) {
       showObjectBar(done.id);
     } else {
       handleClick(done);
+    }
+  } else if (done.kind === "marker") {
+    model.setDraft([]);
+    if (done.dragging) {
+      const draft = markerDraft(done, point, event.shiftKey);
+      if (draft) {
+        const { id: _draftId, ...fields } = draft;
+        model.add([model.create(fields)], "Add Highlight");
+        if (!done.isPen) {
+          afterUse();
+        }
+      }
     }
   } else if (done.kind === "draw") {
     commitDrawing(done, point, event.shiftKey);
@@ -669,7 +707,7 @@ function commitDrawing(g, point, constrain) {
   }
   let draft;
   if (g.dragging) {
-    if ((g.tool === "ink" || g.tool === "freehand-highlight") && (g.isPen || globalThis.__PDF_STUDIO_WEB__)) {
+    if (g.tool === "ink" && (g.isPen || globalThis.__PDF_STUDIO_WEB__)) {
       // Snap the exact release point so the stroke finishes under the pen tip without EMA lag.
       appendInkPoint(g.points, point.x, point.y, { smooth: false });
       draft = shapeDraft(g, point, constrain, { skipAppend: true, finalSmooth: true });
@@ -696,9 +734,9 @@ function commitDrawing(g, point, constrain) {
     return;
   }
   const a = model.create(fields);
-  const label = g.tool === "freehand-highlight" ? "Add Highlight" : `Add ${a.kind === "ink" ? "Drawing" : a.arrow ? "Arrow" : { line: "Line", square: "Rectangle", circle: "Oval" }[a.kind]}`;
+  const label = `Add ${a.kind === "ink" ? "Drawing" : a.arrow ? "Arrow" : { line: "Line", square: "Rectangle", circle: "Oval" }[a.kind]}`;
   model.add([a], label);
-  inkRun = a.kind === "ink" && g.tool !== "freehand-highlight" ? { id: a.id, at: Date.now() } : null;
+  inkRun = a.kind === "ink" ? { id: a.id, at: Date.now() } : null;
   if (!g.isPen) {
     afterCreate(a);
   }

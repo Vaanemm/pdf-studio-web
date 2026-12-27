@@ -9,7 +9,7 @@ import { bbox, markStrokes } from "./geometry.mjs";
 import { askSignature, commitTextBox, isTyping, pickPicture, storedSignature } from "./insert.mjs";
 import { LINE_HEIGHT, fontStack, preview, verticalColumns } from "./layers.mjs";
 import { setupSidebar, toggleSidebar } from "./sidebar.mjs";
-import { FONT_FAMILIES, FONT_SIZES, MARK_STYLES, MARK_WIDTHS, STROKE_WIDTHS, TEXT_MARKS, TOOL_GROUPS, activeTool, chooseTool, isSticky, lastInGroup, lastStyledTool, onToolChange, paletteFor, setSticky, setToolStyle, toolStyle } from "./tools.mjs";
+import { FONT_FAMILIES, FONT_SIZES, MARKER_HEIGHTS, MARK_STYLES, MARK_WIDTHS, STROKE_WIDTHS, TEXT_MARKS, TOOL_GROUPS, activeTool, chooseTool, isSticky, lastInGroup, lastStyledTool, onToolChange, paletteFor, setSticky, setToolStyle, toolStyle } from "./tools.mjs";
 import { closeMenu, openPopover } from "./ui.mjs";
 
 // --- Toolbar -------------------------------------------------------------------------
@@ -21,6 +21,7 @@ const TOOL_LABELS = {
   freetext: "Add text box",
   image: "Add image",
   highlight: "Highlight text",
+  marker: "Freehand highlighter",
   underline: "Underline text",
   strikeout: "Strikethrough text",
   squiggly: "Squiggly underline",
@@ -211,13 +212,13 @@ function styleTarget() {
   return { tool: toolStyle(current) ? current : lastStyledTool() };
 }
 
-let cachedHighlightColor = null;
-let cachedHighlightCursor = "text";
+const highlightCursorCache = new Map();
 
 /** Color-matched angled highlighter cursor with its chisel-tip hotspot at (2, 23). */
 function highlightCursor(color) {
-  if (color === cachedHighlightColor) {
-    return cachedHighlightCursor;
+  const cached = highlightCursorCache.get(color);
+  if (cached) {
+    return cached;
   }
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="26" height="26" viewBox="0 0 26 26">` +
@@ -230,9 +231,9 @@ function highlightCursor(color) {
     `<path d="M6.4 15.6 L16.2 5.8 L20.2 9.8 L10.4 19.6 Z" fill="none" stroke="#1c1c1e" stroke-width="1.2" stroke-linejoin="round"/>` +
     `<path d="M16.2 5.8 L18.4 3.6 A2.8 2.8 0 0 1 22.4 7.6 L20.2 9.8 Z" fill="${color}" stroke="#1c1c1e" stroke-width="1.2" stroke-linejoin="round"/>` +
     `</svg>`;
-  cachedHighlightColor = color;
-  cachedHighlightCursor = `url("data:image/svg+xml,${encodeURIComponent(svg)}") 2 23, text`;
-  return cachedHighlightCursor;
+  const cursor = `url("data:image/svg+xml,${encodeURIComponent(svg)}") 2 23, text`;
+  highlightCursorCache.set(color, cursor);
+  return cursor;
 }
 
 /** Bring buttons, the color dot, the viewer's tool classes and pdf.js's cursor tool in line with the active tool. */
@@ -262,6 +263,7 @@ function refresh() {
     viewerContainer?.classList.toggle(`pdf-tool-${name}`, current === name);
   }
   viewerContainer?.style.setProperty("--pdf-highlight-cursor", highlightCursor(toolStyle("highlight").color));
+  viewerContainer?.style.setProperty("--pdf-marker-cursor", highlightCursor(toolStyle("marker").color));
   const { pdfCursorTools, eventBus } = pdfApp();
   if ((current === "hand") !== (pdfCursorTools?.activeTool === PDFJS_HAND)) {
     eventBus.dispatch("switchcursortool", { source: null, tool: current === "hand" ? PDFJS_HAND : 0 });
@@ -283,8 +285,8 @@ function collapseToFit(collapsible) {
 // --- Style panel -----------------------------------------------------------------------
 // The same controls edit a tool's defaults (`{ tool }`) and an existing annotation (`{ id }`).
 
-const HAS_WIDTH = new Set(["ink", "shape", "line", "arrow", "square", "circle", "signature", "check", "cross", "underline", "strikeout", "squiggly"]);
-const HAS_OPACITY = new Set(["ink", "shape", "highlight", "underline", "strikeout", "squiggly", "image", "square", "circle", "line", "arrow", "freetext"]);
+const HAS_WIDTH = new Set(["ink", "shape", "line", "arrow", "square", "circle", "signature", "check", "cross", "underline", "strikeout", "squiggly", "marker"]);
+const HAS_OPACITY = new Set(["ink", "shape", "highlight", "marker", "underline", "strikeout", "squiggly", "image", "square", "circle", "line", "arrow", "freetext"]);
 const HAS_FILL = new Set(["square", "circle"]);
 const STYLE_NAMES = { swoosh: "Hand-drawn", classic: "Classic", boxed: "In a box", solid: "Solid", ring: "Ring" };
 
@@ -426,6 +428,11 @@ function textLayoutSection({ align = "left", vertical }, apply) {
 
 /** Line widths as samples (text marks have finer ones, drawn twice as thick so they can be told apart). */
 function widthSection({ name, width }, apply) {
+  if (name === "marker") {
+    const chip = (w) =>
+      h("button", { type: "button", className: `pdf-chip${width === w ? " selected" : ""}`, title: `${w} pt`, "aria-label": `${w} pt`, "aria-pressed": String(width === w), onclick: () => apply({ width: w }) }, String(w));
+    return propSection("Height", ...MARKER_HEIGHTS.map(chip));
+  }
   const textMark = TEXT_MARKS.includes(name);
   const chip = (w) => {
     const sample = h("span", { className: "pdf-width-sample", style: { height: `${Math.min(8, Math.max(1, Math.round(textMark ? w * 2 : w)))}px` } });

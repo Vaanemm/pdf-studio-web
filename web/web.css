@@ -129,6 +129,12 @@
   color: #fff;
 }
 
+.ps-web-btn.danger {
+  border-color: transparent;
+  background: light-dark(#d92d20, #ff453a);
+  color: #fff;
+}
+
 .ps-web-btn:disabled {
   opacity: 0.45;
   cursor: default;
@@ -421,7 +427,8 @@
 }
 
 .ps-hub-badge-offline,
-.ps-hub-badge-dirty {
+.ps-hub-badge-dirty,
+.ps-hub-badge-update {
   flex: none;
   padding: 2px 7px;
   border-radius: 999px;
@@ -438,6 +445,32 @@
 .ps-hub-badge-dirty {
   background: light-dark(rgba(255, 149, 0, 0.14), rgba(255, 159, 10, 0.22));
   color: light-dark(#c25e00, #ffb340);
+}
+
+.ps-hub-badge-update {
+  background: light-dark(rgba(0, 102, 255, 0.14), rgba(10, 132, 255, 0.24));
+  color: light-dark(#0055cc, #64b0ff);
+}
+
+.ps-hub-refresh-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.18));
+  border-radius: 7px;
+  background: light-dark(#fff, #2c2c2e);
+  color: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ps-hub-refresh-btn:hover {
+  background: light-dark(rgba(0, 102, 255, 0.12), rgba(10, 132, 255, 0.22));
 }
 
 .ps-hub-row.uncached {

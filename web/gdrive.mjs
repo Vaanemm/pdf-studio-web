@@ -265,21 +265,28 @@ export async function listPdfsRecursive(rootFolderId, maxResults = 500) {
   return pdfs;
 }
 
+export async function getFileMeta(fileId, { interactive = false } = {}) {
+  const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,modifiedTime,md5Checksum,size,headRevisionId&supportsAllDrives=true`;
+  const resp = await driveFetch(url, {}, { interactive });
+  return resp.json();
+}
+
 export async function downloadFile(fileId, { interactive = true } = {}) {
   const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
   const resp = await driveFetch(url, {}, { interactive });
   return new Uint8Array(await resp.arrayBuffer());
 }
 
-export async function uploadFile(fileId, bytes) {
-  const url = `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media&supportsAllDrives=true`;
-  await driveFetch(
+export async function uploadFile(fileId, bytes, { interactive = false } = {}) {
+  const url = `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media&supportsAllDrives=true&fields=id,modifiedTime,md5Checksum,headRevisionId`;
+  const resp = await driveFetch(
     url,
     {
       method: "PATCH",
       headers: { "Content-Type": "application/pdf" },
       body: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes),
     },
-    { interactive: false },
+    { interactive },
   );
+  return resp.json().catch(() => null);
 }

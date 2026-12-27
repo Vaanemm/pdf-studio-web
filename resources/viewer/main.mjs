@@ -4,19 +4,20 @@
  * annotations are drawn by this viewer, and the host removes them from the copy pdf.js receives.
  */
 import { PDFViewerApplication, PDFViewerApplicationOptions } from "../pdf.js/web/viewer.mjs";
-import { deleteThread, hideSelectionBar, setupBars } from "./commands.mjs";
+import { deleteThread, hideSelectionBar, markSelection, setupBars, snapshotSelection } from "./commands.mjs";
 import { closeCopilot, copilotOpen, onCopilotReply, pdfContext, setupCopilot } from "./copilot.mjs";
 import * as model from "./annotations.mjs";
 import { cardId, closeCard, flushCard, hidePeek, setupCard } from "./card.mjs";
 import { config, h, hostCommand, isTextInput, pdfApp, pdfViewer, pref, reportError, setPref, toHost } from "./core.mjs";
-import { commitTextBox, pasteClipboardPicture, pasteImageBlob, pickClipboardPicture, pickPicture } from "./insert.mjs";
-import { TEXT_LAYER_FONTS, attachAllLayers, attachLayers, clearLayers, installFonts, redrawAll } from "./layers.mjs";
+import { askSignature, commitTextBox, pasteClipboardPicture, pasteImageBlob, pickClipboardPicture, pickPicture, storedSignature } from "./insert.mjs";
+import { TEXT_LAYER_FONTS, attachAllLayers, attachLayers, clearLayers, installFonts, redrawAll, syncAllLayers } from "./layers.mjs";
+import { adjustMagnifierZoom, closeMagnifier, magnifierOpen, setupMagnifier, toggleMagnifier } from "./magnifier.mjs";
 import { setupPencilUi } from "./pencil.mjs";
 import { setupPinchZoom } from "./pinch.mjs";
 import { setupPointer } from "./pointer.mjs";
 import { clearThumbnailSelection, deleteSelectedThumbnails, hasThumbnailSelection, selectAllThumbnails, setupThumbnails } from "./thumbnails.mjs";
 import { setupToolbar } from "./toolbar.mjs";
-import { activeTool, backToSelect, chooseTool } from "./tools.mjs";
+import { TEXT_MARKS, activeTool, backToSelect, chooseTool, documentTextStyle, onFreetextStyleChange, onToolChange, setDocumentTextStyle } from "./tools.mjs";
 import { closeMenu, menuOpen, setupTooltips } from "./ui.mjs";
 
 // --- pdf.js set-up ---------------------------------------------------------------
@@ -91,6 +92,27 @@ window.addEventListener("message", async (event) => {
       case "copilot-done":
         onCopilotReply(message);
         break;
+      case "select-tool":
+        if (message.tool) {
+          activateTool(message.tool, message.mode);
+        }
+        break;
+      case "toggle-sidebar":
+        togglePagesSidebar();
+        break;
+      case "set-scroll-mode":
+        if (Number.isInteger(message.mode)) {
+          setScrollMode(message.mode);
+        }
+        break;
+      case "set-zoom":
+        if (typeof message.value === "string") {
+          setZoomValue(message.value);
+        }
+        break;
+      case "toggle-magnifier":
+        toggleMagnifier();
+        break;
     }
   } catch (error) {
     reportError(error);
@@ -104,15 +126,19 @@ PDFViewerApplication.initializedPromise.then(start).catch(reportError);
 function start() {
   installFonts();
   setupToolbar();
+  onToolChange((tool) => toHost({ type: "active-tool", tool }));
+  toHost({ type: "active-tool", tool: activeTool() });
   setupCard();
   setupBars();
   setupCopilot();
   setupTooltips();
   setupPointer();
   setupPinchZoom();
+  setupMagnifier();
   setupThumbnails();
   setupPencilUi();
   window.addEventListener("keydown", routeKey, true);
+  window.addEventListener("ps:toggle-sidebar", togglePagesSidebar);
   window.addEventListener("paste", (event) => {
     if (isTextInput(event.target) || event.target?.closest?.(".pdf-dialog-backdrop")) {
       return;
@@ -152,9 +178,48 @@ function start() {
   });
   wireDocumentEvents();
   const bus = PDFViewerApplication.eventBus;
+  // pdf.js's ViewsManager.close() hides #viewsManager immediately (`hidden = true`), so its
+  // `transitionend` never fires and pdf.js never dispatches "resize" on close. Wait for
+  // #viewerContainer's own inset transition to finish and dispatch "resize" so Page Fit /
+  // Page Width / Auto expand back to full width.
+  let sidebarResizeTimer = 0;
+  const finishSidebarCloseResize = () => {
+    clearTimeout(sidebarResizeTimer);
+    sidebarResizeTimer = 0;
+    const vm = pdfApp().viewsManager;
+    if (vm && !vm.isOpen) {
+      document.getElementById("outerContainer")?.classList.remove("viewsManagerMoving");
+      bus.dispatch("resize", { source: window });
+    }
+  };
+  const viewerEl = document.getElementById("viewerContainer");
+  viewerEl?.addEventListener("transitionend", (event) => {
+    if (
+      event.target === viewerEl &&
+      (event.propertyName === "left" || event.propertyName === "right" || event.propertyName === "inset-inline-start")
+    ) {
+      finishSidebarCloseResize();
+    }
+  });
+  bus.on("sidebarviewchanged", ({ view }) => {
+    clearTimeout(sidebarResizeTimer);
+    sidebarResizeTimer = 0;
+    if (view === 0) {
+      const duration = viewerEl ? parseFloat(getComputedStyle(viewerEl).transitionDuration) || 0 : 0;
+      if (duration <= 0) {
+        requestAnimationFrame(finishSidebarCloseResize);
+      } else {
+        sidebarResizeTimer = setTimeout(finishSidebarCloseResize, Math.round(duration * 1000) + 60);
+      }
+    }
+  });
+  window.addEventListener("ps:layout-changed", () => {
+    requestAnimationFrame(() => bus.dispatch("resize", { source: window }));
+  });
   // When some page is wider than the viewer (a rotated one, say), pdf.js scrolls sideways on
   // opening or fitting; bring the current page back to the horizontal middle, as Acrobat does.
   bus.on("scalechanging", ({ presetValue }) => {
+    syncAllLayers();
     if (!restoringView) {
       userAdjustedAfterLoad = true;
       scheduleViewStateReport();
@@ -164,7 +229,11 @@ function start() {
     }
   });
   // Likewise on reaching another page: a rotated page can be wider than the view and would show only its left part.
-  bus.on("pagechanging", () => {
+  bus.on("pagechanging", ({ pageNumber }) => {
+    const view = pdfViewer()?.getPageView(pageNumber - 1);
+    if (view?.div) {
+      attachLayers(view);
+    }
     if (!restoringView) {
       requestAnimationFrame(centerCurrentPage);
     }
@@ -182,6 +251,13 @@ function start() {
       }
     });
   }
+  onFreetextStyleChange((textStyle) => {
+    if (restoringView || !currentFilePath || !perDocumentTextStyle) {
+      return;
+    }
+    const vs = currentViewState();
+    toHost({ type: "view-state", ...(vs ?? { filePath: currentFilePath }), textStyle });
+  });
   // pdf.js measures (and caches) each text-layer font's ascent when it first lays out text, so the fonts must be loaded before a document is.
   const { TextLayer } = globalThis.pdfjsLib;
   for (const [generic, [name]] of Object.entries(TEXT_LAYER_FONTS)) {
@@ -190,6 +266,34 @@ function start() {
   Promise.all(Object.values(TEXT_LAYER_FONTS).map(([name]) => document.fonts.load(`16px "${name}"`)))
     .catch(() => undefined)
     .finally(() => toHost({ type: "ready" }));
+}
+
+function togglePagesSidebar() {
+  if (!pdfViewer()?.pdfDocument) {
+    return;
+  }
+  const vm = pdfApp().viewsManager;
+  if (!vm) {
+    return;
+  }
+  vm.toggle();
+  if (vm.isOpen && vm.visibleView === 1) {
+    requestAnimationFrame(() => pdfApp().pdfThumbnailViewer?.scrollThumbnailIntoView(pdfViewer().currentPageNumber));
+  }
+}
+
+function setScrollMode(mode) {
+  if (!pdfViewer()?.pdfDocument) {
+    return;
+  }
+  pdfApp().eventBus.dispatch("switchscrollmode", { source: window, mode });
+}
+
+function setZoomValue(value) {
+  if (!pdfViewer()?.pdfDocument) {
+    return;
+  }
+  pdfApp().eventBus.dispatch("scalechanged", { source: window, value });
 }
 
 function centerCurrentPage() {
@@ -208,6 +312,7 @@ function centerCurrentPage() {
 /** Reading position from pdf.js's last "updateviewarea", restored when the document is reloaded. */
 let lastLocation = null;
 let currentFilePath = null;
+let perDocumentTextStyle = false;
 let restoringView = false;
 let pendingViewState = null;
 let loadGeneration = 0;
@@ -250,6 +355,7 @@ function currentViewState() {
     top: Number.isFinite(loc?.top) ? loc.top : null,
     scrollMode: sanitizeScrollMode(viewer.scrollMode),
     spreadMode: sanitizeSpreadMode(viewer.spreadMode),
+    ...(perDocumentTextStyle && { textStyle: documentTextStyle() }),
   };
 }
 
@@ -319,6 +425,9 @@ async function loadDocument({ data, annotations, readOnly, page, viewState, file
   const sameFile = Boolean(filePath && filePath === currentFilePath);
   const prevSidebarView = (keepSidebar || sameFile) && pdfApp().viewsManager?.isOpen ? pdfApp().viewsManager.visibleView : 0;
   const live = currentViewState();
+  const hasPerDocTextStyle = viewState ? "textStyle" in viewState : perDocumentTextStyle;
+  const textStyle = viewState ? (viewState.textStyle ?? null) : (live?.textStyle ?? null);
+  perDocumentTextStyle = hasPerDocTextStyle;
   const previous = viewState
     ? {
         location: { pageNumber: viewState.page ?? page ?? 1, left: viewState.left ?? null, top: viewState.top ?? null },
@@ -342,6 +451,7 @@ async function loadDocument({ data, annotations, readOnly, page, viewState, file
         top: previous.location?.top ?? null,
         scrollMode: previous.scrollMode,
         spreadMode: previous.spreadMode,
+        ...(hasPerDocTextStyle && { textStyle }),
       }
     : null;
   if (filePath) {
@@ -355,6 +465,7 @@ async function loadDocument({ data, annotations, readOnly, page, viewState, file
   // Otherwise pdf.js would offer to save changed form fields on close; saving is up to the host.
   pdfApp().pdfDocument?.annotationStorage.resetModified();
   clearLayers();
+  setDocumentTextStyle(hasPerDocTextStyle ? textStyle : null, { perDocument: hasPerDocTextStyle });
   model.reset(annotations, readOnly);
   showReadOnlyBanner(readOnly);
 
@@ -398,21 +509,23 @@ async function loadDocument({ data, annotations, readOnly, page, viewState, file
   pdfApp().eventBus.dispatch("spreadmodechanged", { source: viewer, mode: viewer.spreadMode });
   lastLocation = viewer?._location ?? previous?.location ?? null;
   // For PDFs with unequal page sizes, pdf.js calls setInitialView a second time after pagesloaded.
-  if (!pdfViewer().hasEqualPageSizes) {
-    pagesLoaded.promise.then(() => {
-      if (gen === loadGeneration && !userAdjustedAfterLoad) {
-        restoringView = true;
-        restoreView(previous, page ?? viewState?.page);
-        lastLocation = pdfViewer()?._location ?? previous?.location ?? null;
-        requestAnimationFrame(() => {
-          if (gen === loadGeneration) {
-            restoringView = false;
-            pendingViewState = null;
-          }
-        });
-      }
-    });
-  }
+  pagesLoaded.promise.then(() => {
+    if (gen !== loadGeneration) {
+      return;
+    }
+    syncAllLayers();
+    if (!pdfViewer().hasEqualPageSizes && !userAdjustedAfterLoad) {
+      restoringView = true;
+      restoreView(previous, page ?? viewState?.page);
+      lastLocation = pdfViewer()?._location ?? previous?.location ?? null;
+      requestAnimationFrame(() => {
+        if (gen === loadGeneration) {
+          restoringView = false;
+          pendingViewState = null;
+        }
+      });
+    }
+  });
   requestAnimationFrame(() => {
     if (gen === loadGeneration) {
       restoringView = false;
@@ -570,6 +683,70 @@ function swallow(event) {
   event.stopImmediatePropagation();
 }
 
+const TOOL_SHORTCUTS = {
+  s: "select",
+  h: "hand",
+  m: "highlight",
+  p: "ink",
+  o: "shape",
+  t: "freetext",
+  e: "eraser",
+  i: "image",
+};
+
+function activateTool(tool, mode) {
+  if (tool !== "select" && tool !== "hand" && (!pdfViewer()?.pdfDocument || model.readOnlyReason())) {
+    toHost({ type: "active-tool", tool: activeTool() });
+    return;
+  }
+  if (tool === "image" && mode === "file") {
+    pickPicture().then((ok) => {
+      if (ok && activeTool() !== "image") {
+        chooseTool("image");
+      }
+    });
+    return;
+  }
+  if (tool === "image") {
+    pickClipboardPicture().then((hasClip) => {
+      if (hasClip) {
+        if (activeTool() !== "image") {
+          chooseTool("image");
+        }
+        window.dispatchEvent(new CustomEvent("ps:toast", { detail: { message: "Clipboard image ready — click to place" } }));
+        return;
+      }
+      pickPicture().then((ok) => {
+        if (ok && activeTool() !== "image") {
+          chooseTool("image");
+        }
+      });
+    });
+    return;
+  }
+  if (tool === "signature" && !storedSignature()) {
+    askSignature().then((ok) => {
+      if (ok && activeTool() !== "signature") {
+        chooseTool("signature");
+      }
+    });
+    return;
+  }
+  if (mode === "menu" && TEXT_MARKS.includes(tool)) {
+    const selection = snapshotSelection();
+    if (selection) {
+      markSelection(tool, selection);
+      toHost({ type: "active-tool", tool: activeTool() });
+      return;
+    }
+  }
+  if (activeTool() !== tool) {
+    chooseTool(tool);
+  } else {
+    toHost({ type: "active-tool", tool: activeTool() });
+  }
+}
+
 function routeKey(event) {
   const withModifier = (event.ctrlKey || event.metaKey) && !event.altKey;
   const key = event.key.toLowerCase();
@@ -608,51 +785,114 @@ function routeKey(event) {
     selectAllThumbnails();
     return;
   }
+  if (withModifier && !event.shiftKey && !event.target?.closest?.(".pdf-dialog-backdrop, .ps-palette-backdrop")) {
+    if (event.code === "Digit1" || key === "&") {
+      swallow(event);
+      setScrollMode(0);
+      return;
+    }
+    if (event.code === "Digit2" || key === "é") {
+      swallow(event);
+      setScrollMode(3);
+      return;
+    }
+    if (event.code === "Digit3" || key === '"') {
+      swallow(event);
+      setZoomValue("page-width");
+      return;
+    }
+    if (event.code === "Digit4" || key === "'") {
+      swallow(event);
+      setZoomValue("page-fit");
+      return;
+    }
+  }
   // Every other key in a field or a dialog (the signature pad) belongs to it.
   if (typing || event.target.closest?.(".pdf-dialog-backdrop")) {
     return;
   }
+  if (
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.target?.closest?.(".ps-palette-backdrop") &&
+    (event.key === "<" || (!event.shiftKey && event.key === "`"))
+  ) {
+    swallow(event);
+    if (!event.repeat) {
+      toggleMagnifier();
+    }
+    return;
+  }
+  if (magnifierOpen() && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    if (event.key === "+" || event.key === "=") {
+      swallow(event);
+      adjustMagnifierZoom(0.5);
+      return;
+    }
+    if (event.key === "-") {
+      swallow(event);
+      adjustMagnifierZoom(-0.5);
+      return;
+    }
+  }
+  // In Single Page view (ScrollMode.PAGE === 3), let Space / Shift+Space advance or go back
+  // whenever the slide fits or is already at the bottom/top edge (pdf.js only did this for literal "page-fit").
+  if (!event.ctrlKey && !event.metaKey && !event.altKey && (event.code === "Space" || event.key === " ")) {
+    const inUi =
+      menuOpen() ||
+      copilotOpen() ||
+      event.target?.closest?.(".pdf-menu-root, .pdf-popup, #findbar, #viewsManager, .doorHanger, .doorHangerRight");
+    const viewer = !inUi && pdfViewer();
+    if (viewer?.pdfDocument && viewer.scrollMode === 3) {
+      const scroller = document.getElementById("viewerContainer");
+      const fits = !scroller || scroller.scrollHeight <= scroller.clientHeight + 24;
+      const atBottom = !scroller || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 8;
+      const atTop = !scroller || scroller.scrollTop <= 8;
+      const shouldTurn = event.shiftKey ? fits || atTop : fits || atBottom;
+      if (document.activeElement?.closest?.("#toolbarContainer")) {
+        document.activeElement.blur();
+      }
+      if (shouldTurn) {
+        swallow(event);
+        if (event.shiftKey) {
+          viewer.previousPage();
+        } else {
+          viewer.nextPage();
+        }
+        if (scroller) {
+          scroller.scrollTop = 0;
+        }
+        return;
+      }
+      scroller?.focus({ preventScroll: true });
+    }
+  }
   // Shift+I always opens the Finder image picker directly in the screenshot folder.
   if (!event.ctrlKey && !event.metaKey && !event.altKey && event.shiftKey && key === "i") {
     swallow(event);
-    pickPicture().then((ok) => {
-      if (ok && activeTool() !== "image") {
-        chooseTool("image");
-      }
-    });
+    activateTool("image", "file");
     return;
   }
-  // S, H, M, T, E and I pick Select, Hand, Highlight, Text box, Eraser and Image. pdf.js has S/H, but only for its own cursor tools, so with
-  // another tool (say, Highlight) on, its S changed nothing.
-  if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (key === "s" || key === "h" || key === "m" || key === "t" || key === "e" || key === "i")) {
+  // Shift+M picks the straight-line freehand highlighter (ignores PDF text layer).
+  if (!event.ctrlKey && !event.metaKey && !event.altKey && event.shiftKey && key === "m") {
     swallow(event);
-    if (key === "i") {
-      pickClipboardPicture().then((hasClip) => {
-        if (hasClip) {
-          if (activeTool() !== "image") {
-            chooseTool("image");
-          }
-          window.dispatchEvent(new CustomEvent("ps:toast", { detail: { message: "Clipboard image ready — click to place" } }));
-          return;
-        }
-        pickPicture().then((ok) => {
-          if (ok && activeTool() !== "image") {
-            chooseTool("image");
-          }
-        });
-      });
-      return;
-    }
-    const tool = key === "s" ? "select" : key === "h" ? "hand" : key === "m" ? "highlight" : key === "e" ? "eraser" : "freetext";
-    if (activeTool() !== tool) {
-      chooseTool(tool);
-    }
+    activateTool("marker");
+    return;
+  }
+  // S, H, M, P, O, T, E and I pick Select, Hand, Highlight, Pen, Smart shapes, Text box, Eraser and Image. pdf.js has S/H, but only for its own cursor tools, so with
+  // another tool (say, Highlight) on, its S changed nothing.
+  if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && key in TOOL_SHORTCUTS) {
+    swallow(event);
+    activateTool(TOOL_SHORTCUTS[key]);
     return;
   }
   // Escape closes one thing, innermost first.
   if (event.key === "Escape") {
     hideSelectionBar();
-    if (menuOpen()) {
+    if (magnifierOpen()) {
+      closeMagnifier();
+    } else if (menuOpen()) {
       closeMenu();
     } else if (copilotOpen()) {
       closeCopilot();

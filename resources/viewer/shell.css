@@ -21,16 +21,39 @@
   -webkit-app-region: no-drag;
 }
 
-/* Distraction-free reading mode (Cmd+B toggles this) */
-body.pdf-studio-minimal .toolbar {
+/* Distraction-free reading mode (Cmd+L toggles this) */
+body.pdf-studio-minimal #toolbarContainer {
+  height: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  overflow: visible !important;
+  pointer-events: none;
+  -webkit-app-region: no-drag;
+}
+
+body.pdf-studio-minimal #toolbarViewer,
+body.pdf-studio-minimal #toolbarViewerLeft {
+  height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+body.pdf-studio-minimal #toolbarViewer > :not(#toolbarViewerLeft),
+body.pdf-studio-minimal #toolbarViewerLeft > :not(#viewsManager),
+body.pdf-studio-minimal #loadingBar {
   display: none !important;
 }
 
-body.pdf-studio-minimal #viewerContainer {
-  top: 0 !important;
+body.pdf-studio-minimal #viewsManager {
+  pointer-events: auto;
+  inset-block-start: 34px !important;
+  height: calc(100vh - 42px) !important;
 }
 
-body.pdf-studio-minimal #sidebarContainer {
+body.pdf-studio-minimal #viewerContainer {
   top: 0 !important;
 }
 
