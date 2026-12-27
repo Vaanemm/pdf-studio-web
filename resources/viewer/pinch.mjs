@@ -13,6 +13,15 @@ const IGNORED_SELECTOR =
 
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 8;
+const PALM_RADIUS_PX = 26;
+const PINCH_DEADZONE_PX = 16;
+const PINCH_DEADZONE_RATIO = 0.08;
+
+let activeCancelFn = null;
+
+export function cancelPinchSession() {
+  activeCancelFn?.();
+}
 
 export function clampScale(scale, min = MIN_SCALE, max = MAX_SCALE) {
   return Math.min(max, Math.max(min, scale));
@@ -74,9 +83,9 @@ function directTouchesOf(touches) {
   const out = [];
   if (!touches) return out;
   for (const t of touches) {
-    if (t.touchType !== "stylus") {
-      out.push(t);
-    }
+    if (t.touchType === "stylus") continue;
+    if (Math.max(t.radiusX || 0, t.radiusY || 0) >= PALM_RADIUS_PX) continue;
+    out.push(t);
   }
   return out;
 }
@@ -171,12 +180,27 @@ export function setupPinchZoom() {
       ratio: 1,
       tx: 0,
       ty: 0,
+      pinchUnlocked: false,
     };
     pinchEnding = false;
     viewerEl.style.transformOrigin = "0 0";
     viewerEl.style.willChange = "transform";
     applyTransform(0, 0, 1);
   };
+
+  const cancelSession = () => {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    if (!session && !pinchEnding) {
+      return;
+    }
+    session = null;
+    pinchEnding = false;
+    clearTransform();
+  };
+  activeCancelFn = cancelSession;
 
   const commitSession = () => {
     if (!session) return;
@@ -215,7 +239,11 @@ export function setupPinchZoom() {
   };
 
   const onTouchStart = (event) => {
-    if (!ensureElements() || hasStylusTouch(event)) {
+    if (!ensureElements()) {
+      return;
+    }
+    if (hasStylusTouch(event)) {
+      cancelSession();
       return;
     }
     const touches = directTouchesOf(event.touches);
@@ -230,7 +258,11 @@ export function setupPinchZoom() {
   };
 
   const onTouchMove = (event) => {
-    if (!ensureElements() || hasStylusTouch(event)) {
+    if (!ensureElements()) {
+      return;
+    }
+    if (hasStylusTouch(event)) {
+      cancelSession();
       return;
     }
     const touches = directTouchesOf(event.touches);
@@ -244,6 +276,14 @@ export function setupPinchZoom() {
       const clientMidX = (t0.clientX + t1.clientX) / 2;
       const clientMidY = (t0.clientY + t1.clientY) / 2;
       const currDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      if (
+        !session.pinchUnlocked &&
+        Math.abs(currDist - session.startDist) > PINCH_DEADZONE_PX &&
+        Math.abs(currDist / session.startDist - 1) > PINCH_DEADZONE_RATIO
+      ) {
+        session.pinchUnlocked = true;
+      }
+      const effectiveDist = session.pinchUnlocked ? currDist : session.startDist;
       const result = computePinchTransform({
         startScale: session.startScale,
         startMidX: session.startMidX,
@@ -253,7 +293,7 @@ export function setupPinchZoom() {
         viewerOffsetLeft: session.viewerOffsetLeft,
         viewerOffsetTop: session.viewerOffsetTop,
         startDist: session.startDist,
-        currDist,
+        currDist: effectiveDist,
         currMidX: clientMidX - session.containerLeft,
         currMidY: clientMidY - session.containerTop,
       });

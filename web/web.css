@@ -481,3 +481,7 @@
 #viewerContainer {
   touch-action: pan-x pan-y;
 }
+
+#viewerContainer.pdf-palm-lock {
+  touch-action: none !important;
+}

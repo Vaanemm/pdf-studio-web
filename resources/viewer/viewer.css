@@ -55,6 +55,10 @@ body {
   touch-action: pan-x pan-y pinch-zoom;
 }
 
+#viewerContainer.pdf-palm-lock {
+  touch-action: none !important;
+}
+
 /* Selected page text: pdf.js's own tint (22% blue, or the OS accent color) is hard to see on many
    screens. Multiplied in, a stronger blue keeps the letters dark. The first rule is for pdf.js's
    painted selection, the second for the browser's when pdf.js does not paint it. */

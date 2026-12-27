@@ -9,7 +9,9 @@ const TOKEN_KEY = "ps_gdrive_token";
 const SCOPE = "https://www.googleapis.com/auth/drive";
 const GIS_SRC = "https://accounts.google.com/gsi/client";
 const SKIP_FOLDERS = /^(node_modules|\.git|\.venv|venv|__pycache__|dist|build)$/i;
-const REQUEST_TIMEOUT_MS = 12_000;
+const META_TIMEOUT_MS = 20_000;
+const TRANSFER_TIMEOUT_MS = 120_000;
+const RESUMABLE_THRESHOLD_BYTES = 4 * 1024 * 1024;
 const MAX_CRAWL_FOLDERS = 60;
 const CRAWL_CONCURRENCY = 6;
 
@@ -152,9 +154,9 @@ export async function ensureToken({ interactive = false } = {}) {
   return signIn({ interactive: true });
 }
 
-async function fetchWithTimeout(url, options = {}) {
+async function fetchWithTimeout(url, options = {}, timeoutMs = META_TIMEOUT_MS) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, { ...options, signal: controller.signal });
   } catch (err) {
@@ -167,11 +169,36 @@ async function fetchWithTimeout(url, options = {}) {
   }
 }
 
-async function driveFetch(url, options = {}, { interactive = false } = {}) {
+function isRetryableTransferError(err) {
+  if (!err || err.message === "AUTH_REQUIRED") {
+    return false;
+  }
+  if (err instanceof TypeError) {
+    return true;
+  }
+  if (typeof err.message === "string" && err.message.toLowerCase().includes("timed out")) {
+    return true;
+  }
+  return false;
+}
+
+async function withOneRetry(fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    if (!isRetryableTransferError(err) || !navigator.onLine) {
+      throw err;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    return fn();
+  }
+}
+
+async function driveFetch(url, options = {}, { interactive = false, timeoutMs = META_TIMEOUT_MS } = {}) {
   const token = await ensureToken({ interactive });
   const headers = new Headers(options.headers || {});
   headers.set("Authorization", `Bearer ${token}`);
-  const resp = await fetchWithTimeout(url, { ...options, headers });
+  const resp = await fetchWithTimeout(url, { ...options, headers }, timeoutMs);
   if (resp.status === 401) {
     signOut();
     if (!interactive) {
@@ -179,7 +206,7 @@ async function driveFetch(url, options = {}, { interactive = false } = {}) {
     }
     const fresh = await signIn({ interactive: true });
     headers.set("Authorization", `Bearer ${fresh}`);
-    const retry = await fetchWithTimeout(url, { ...options, headers });
+    const retry = await fetchWithTimeout(url, { ...options, headers }, timeoutMs);
     if (!retry.ok) {
       throw new Error(`Google Drive error (${retry.status})`);
     }
@@ -273,20 +300,71 @@ export async function getFileMeta(fileId, { interactive = false } = {}) {
 
 export async function downloadFile(fileId, { interactive = true } = {}) {
   const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
-  const resp = await driveFetch(url, {}, { interactive });
-  return new Uint8Array(await resp.arrayBuffer());
+  return withOneRetry(async () => {
+    const resp = await driveFetch(url, {}, { interactive, timeoutMs: TRANSFER_TIMEOUT_MS });
+    return new Uint8Array(await resp.arrayBuffer());
+  });
 }
 
-export async function uploadFile(fileId, bytes, { interactive = false } = {}) {
+async function uploadResumable(fileId, blob, { interactive = false } = {}) {
+  const initUrl = `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=resumable&supportsAllDrives=true&fields=id,modifiedTime,md5Checksum,headRevisionId`;
+  const initResp = await driveFetch(
+    initUrl,
+    {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json; charset=UTF-8",
+        "X-Upload-Content-Type": "application/pdf",
+        "X-Upload-Content-Length": String(blob.size),
+      },
+      body: "{}",
+    },
+    { interactive, timeoutMs: META_TIMEOUT_MS },
+  );
+  const sessionUri = initResp.headers.get("Location");
+  if (!sessionUri) {
+    return null;
+  }
+  const putResp = await fetchWithTimeout(
+    sessionUri,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/pdf" },
+      body: blob,
+    },
+    TRANSFER_TIMEOUT_MS,
+  );
+  if (!putResp.ok) {
+    const detail = await putResp.text().catch(() => "");
+    throw new Error(`Google Drive upload error (${putResp.status}): ${detail.slice(0, 120)}`);
+  }
+  return putResp.json().catch(() => null);
+}
+
+async function uploadMedia(fileId, blob, { interactive = false } = {}) {
   const url = `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media&supportsAllDrives=true&fields=id,modifiedTime,md5Checksum,headRevisionId`;
   const resp = await driveFetch(
     url,
     {
       method: "PATCH",
       headers: { "Content-Type": "application/pdf" },
-      body: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes),
+      body: blob,
     },
-    { interactive },
+    { interactive, timeoutMs: TRANSFER_TIMEOUT_MS },
   );
   return resp.json().catch(() => null);
+}
+
+export async function uploadFile(fileId, bytes, { interactive = false } = {}) {
+  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const blob = new Blob([data], { type: "application/pdf" });
+  return withOneRetry(async () => {
+    if (blob.size > RESUMABLE_THRESHOLD_BYTES) {
+      const result = await uploadResumable(fileId, blob, { interactive });
+      if (result !== null) {
+        return result;
+      }
+    }
+    return uploadMedia(fileId, blob, { interactive });
+  });
 }

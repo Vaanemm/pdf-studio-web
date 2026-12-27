@@ -38,6 +38,13 @@ if (!["ink", "shape", "highlight", "marker"].includes(lastWritingTool)) {
   lastWritingTool = "ink";
 }
 let syncState = { dirty: false, offline: !navigator.onLine, syncing: false, remoteUpdate: false, isDrive: false };
+let palmLock = Boolean(pref("palmLock", false));
+
+export const isPalmLockEnabled = () => palmLock;
+
+function applyPalmLockClass() {
+  document.getElementById("viewerContainer")?.classList.toggle("pdf-palm-lock", palmLock);
+}
 
 export const activePencilTool = () => lastPencilTool;
 export const previousWritingTool = () => lastWritingTool;
@@ -406,7 +413,28 @@ function mountBar() {
     },
     widthDot,
   );
-  barEl.append(h("div", { className: "pdf-pencil-sep" }), widthBtn);
+  const palmLockBtn = iconNode("button", ICON.palmLock, {
+    type: "button",
+    className: "pdf-pencil-btn pdf-pencil-palmlock",
+    title: "Palm lock",
+    "aria-label": "Toggle palm lock",
+    "aria-pressed": String(palmLock),
+    onmousedown: (event) => event.preventDefault(),
+    onclick: () => {
+      palmLock = !palmLock;
+      setPref("palmLock", palmLock);
+      applyPalmLockClass();
+      refreshBar();
+      window.dispatchEvent(
+        new CustomEvent("ps:toast", {
+          detail: {
+            message: palmLock ? "Palm lock ON — use 2 fingers to scroll & zoom" : "Palm lock OFF — 1-finger scroll enabled",
+          },
+        }),
+      );
+    },
+  });
+  barEl.append(h("div", { className: "pdf-pencil-sep" }), widthBtn, palmLockBtn);
 
   barEl.append(h("div", { className: "pdf-pencil-sep" }));
 
@@ -509,11 +537,13 @@ function mountBar() {
   barEl._customInput = customInput;
   barEl._widthBtn = widthBtn;
   barEl._widthDot = widthDot;
+  barEl._palmLockBtn = palmLockBtn;
   barEl._saveBtn = saveBtn;
   barEl._saveDot = saveDot;
   barEl._refreshBtn = refreshBtn;
 
   document.body.append(barEl);
+  applyPalmLockClass();
   document.addEventListener(
     "pointerdown",
     (event) => {
@@ -576,6 +606,14 @@ function refreshBar() {
   barEl._widthDot.style.backgroundColor = toolStyle(widthTarget)?.color ?? "#000000";
   barEl._widthBtn.disabled = readOnly;
 
+  if (barEl._palmLockBtn) {
+    barEl._palmLockBtn.classList.toggle("active", palmLock);
+    barEl._palmLockBtn.setAttribute("aria-pressed", String(palmLock));
+    barEl._palmLockBtn.title = palmLock
+      ? "Palm lock ON (2-finger scroll only)"
+      : "Palm lock OFF (tap to block 1-finger scroll while writing)";
+  }
+
   barEl._saveBtn.dataset.sync = syncState.syncing ? "syncing" : syncState.offline ? "offline" : syncState.dirty ? "dirty" : "clean";
   barEl._saveBtn.title = syncState.syncing
     ? "Syncing…"
@@ -599,6 +637,7 @@ function refreshBar() {
 
 export function setupPencilUi() {
   ensureOpaquePen();
+  applyPalmLockClass();
   onToolChange((tool) => {
     if (tool === "ink" || tool === "shape" || tool === "highlight" || tool === "marker") {
       lastWritingTool = tool;
