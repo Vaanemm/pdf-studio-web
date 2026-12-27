@@ -55,12 +55,15 @@ const canEdit = () => !model.readOnlyReason();
 
 export function setupPointer() {
   const container = scroller();
-  const PALM_RADIUS_PX = 26;
-  const PEN_GRACE_MS = 1200;
-  const PALM_SNAPBACK_MS = 1500;
+  const PEN_GRACE_MS = 280;
+  const PALM_REST_MAX_MS = 4000;
+  const PALM_LIFT_SNAP_MS = 250;
+  const PALM_LIFT_MAX_DRIFT_PX = 160;
   const UI_EXCLUDED = ".pdf-textbox-editor, .pdf-pencil-bar, .pdf-pencil-width-pop, .pdf-pencil-image-pop";
 
-  let lastPenActivityAt = 0;
+  let lastPenActivityAt = -Infinity;
+  let stylusActive = false;
+  let activeDirectCount = 0;
   let pendingPalmSnap = null;
 
   const markPenActivity = () => {
@@ -69,38 +72,52 @@ export function setupPointer() {
 
   const snapBackPalmScroll = () => {
     cancelPinchSession();
-    if (pendingPalmSnap && performance.now() - pendingPalmSnap.time <= PALM_SNAPBACK_MS) {
+    if (!pendingPalmSnap) {
+      return;
+    }
+    const now = performance.now();
+    const drift = Math.hypot(
+      container.scrollLeft - pendingPalmSnap.scrollLeft,
+      container.scrollTop - pendingPalmSnap.scrollTop,
+    );
+    const stillResting = activeDirectCount > 0 && now - pendingPalmSnap.time <= PALM_REST_MAX_MS;
+    const justLifted =
+      activeDirectCount === 0 &&
+      pendingPalmSnap.liftedAt > 0 &&
+      now - pendingPalmSnap.liftedAt <= PALM_LIFT_SNAP_MS &&
+      drift <= PALM_LIFT_MAX_DRIFT_PX;
+
+    if (stillResting || justLifted) {
       pendingPalmSnap.locked = true;
-      if (
-        Math.abs(container.scrollLeft - pendingPalmSnap.scrollLeft) > 1 ||
-        Math.abs(container.scrollTop - pendingPalmSnap.scrollTop) > 1
-      ) {
+      if (drift > 1) {
         container.style.overflow = "hidden";
         container.scrollLeft = pendingPalmSnap.scrollLeft;
         container.scrollTop = pendingPalmSnap.scrollTop;
         void container.offsetTop;
         container.style.overflow = "";
       }
+    } else {
+      pendingPalmSnap = null;
     }
   };
 
-  // On iPadOS Safari, suppress accidental palm scrolling (palm size, recent pen activity,
-  // Apple Pencil hover, Palm Lock, and snap-back when the Pencil lands after a palm touch).
+  // On iPadOS Safari, keep 1-finger scrolling fully responsive while preventing accidental
+  // palm-before-pen scroll jumps via active-stylus blocking, brief pen hover/stroke grace,
+  // scroll snap-back when the Pencil lands after a resting palm, and the optional Palm Lock toggle.
   const hasStylusTouch = (event) =>
     [...(event.changedTouches ?? []), ...(event.touches ?? [])].some((t) => t.touchType === "stylus");
-  const hasPalmSizeTouch = (event) =>
-    [...(event.changedTouches ?? []), ...(event.touches ?? [])].some(
-      (t) => t.touchType !== "stylus" && Math.max(t.radiusX || 0, t.radiusY || 0) >= PALM_RADIUS_PX,
-    );
 
   const onPenPointerEvent = (event) => {
     if (event.pointerType !== "pen") return;
     markPenActivity();
     if (event.type === "pointerdown") {
+      stylusActive = true;
       snapBackPalmScroll();
+    } else if (event.type === "pointerup" || event.type === "pointercancel") {
+      stylusActive = false;
     }
   };
-  for (const type of ["pointerenter", "pointermove", "pointerdown", "pointerup"]) {
+  for (const type of ["pointerenter", "pointermove", "pointerdown", "pointerup", "pointercancel"]) {
     document.addEventListener(type, onPenPointerEvent, { capture: true, passive: true });
   }
 
@@ -110,28 +127,24 @@ export function setupPointer() {
       if (event.target?.closest?.(UI_EXCLUDED)) {
         return;
       }
+      const directCount = [...event.touches].filter((t) => t.touchType !== "stylus").length;
+      activeDirectCount = directCount;
       if (hasStylusTouch(event)) {
+        stylusActive = true;
         markPenActivity();
         snapBackPalmScroll();
         event.preventDefault();
         return;
       }
-      const directCount = [...event.touches].filter((t) => t.touchType !== "stylus").length;
-      if (hasPalmSizeTouch(event)) {
-        event.preventDefault();
-        if (pendingPalmSnap) {
-          pendingPalmSnap.locked = true;
-        }
-        return;
-      }
       if (directCount === 1) {
         const now = performance.now();
-        if (isPalmLockEnabled() || now - lastPenActivityAt < PEN_GRACE_MS) {
+        if (isPalmLockEnabled() || stylusActive || now - lastPenActivityAt < PEN_GRACE_MS) {
           event.preventDefault();
           pendingPalmSnap = {
             scrollLeft: container.scrollLeft,
             scrollTop: container.scrollTop,
             time: now,
+            liftedAt: 0,
             locked: true,
           };
           return;
@@ -140,6 +153,7 @@ export function setupPointer() {
           scrollLeft: container.scrollLeft,
           scrollTop: container.scrollTop,
           time: now,
+          liftedAt: 0,
           locked: false,
         };
       } else if (directCount >= 2 && pendingPalmSnap && performance.now() - pendingPalmSnap.time >= 400) {
@@ -155,19 +169,16 @@ export function setupPointer() {
       if (event.target?.closest?.(UI_EXCLUDED)) {
         return;
       }
+      const directCount = [...event.touches].filter((t) => t.touchType !== "stylus").length;
+      activeDirectCount = directCount;
       if (hasStylusTouch(event)) {
         markPenActivity();
         event.preventDefault();
         return;
       }
-      if (hasPalmSizeTouch(event)) {
-        event.preventDefault();
-        return;
-      }
-      const directCount = [...event.touches].filter((t) => t.touchType !== "stylus").length;
       if (
         directCount === 1 &&
-        (isPalmLockEnabled() || performance.now() - lastPenActivityAt < PEN_GRACE_MS || pendingPalmSnap?.locked)
+        (isPalmLockEnabled() || stylusActive || performance.now() - lastPenActivityAt < PEN_GRACE_MS || pendingPalmSnap?.locked)
       ) {
         event.preventDefault();
       }
@@ -176,11 +187,20 @@ export function setupPointer() {
   );
 
   const onTouchFinish = (event) => {
+    const directCount = [...event.touches].filter((t) => t.touchType !== "stylus").length;
+    activeDirectCount = directCount;
     if (hasStylusTouch(event)) {
       markPenActivity();
+      if (![...event.touches].some((t) => t.touchType === "stylus")) {
+        stylusActive = false;
+      }
     }
-    if (event.touches.length === 0 && pendingPalmSnap?.locked) {
-      pendingPalmSnap = null;
+    if (directCount === 0 && pendingPalmSnap) {
+      if (pendingPalmSnap.locked) {
+        pendingPalmSnap = null;
+      } else if (!pendingPalmSnap.liftedAt) {
+        pendingPalmSnap.liftedAt = performance.now();
+      }
     }
   };
   container.addEventListener("touchend", onTouchFinish, { passive: true, capture: true });

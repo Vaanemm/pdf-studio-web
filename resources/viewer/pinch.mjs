@@ -13,7 +13,6 @@ const IGNORED_SELECTOR =
 
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 8;
-const PALM_RADIUS_PX = 26;
 const PINCH_DEADZONE_PX = 16;
 const PINCH_DEADZONE_RATIO = 0.08;
 
@@ -84,7 +83,6 @@ function directTouchesOf(touches) {
   if (!touches) return out;
   for (const t of touches) {
     if (t.touchType === "stylus") continue;
-    if (Math.max(t.radiusX || 0, t.radiusY || 0) >= PALM_RADIUS_PX) continue;
     out.push(t);
   }
   return out;
