@@ -5,12 +5,42 @@
  */
 import * as model from "./annotations.mjs";
 import { ICON, h, hostCommand, iconNode, pdfApp, pdfViewer } from "./core.mjs";
+import {
+  LAYOUT_OPTIONS,
+  PAPER_OPTIONS,
+  SPACING_OPTIONS,
+  layoutLabel,
+  layoutPreviewSvg,
+  loadTemplatePrefs,
+  saveTemplatePrefs,
+} from "./page-templates.mjs";
+import { closeMenu, openPopover } from "./ui.mjs";
+
+const ADD_PAGE_PREFS_KEY = "ps_add_page_prefs_v1";
+const DEFAULT_ADD_PAGE_PREFS = {
+  layout: "blank",
+  paper: "white",
+  spacing: "medium",
+  size: "match",
+};
+const ADD_SIZE_CHOICES = [
+  { id: "match", label: "Match" },
+  { id: "a4", label: "A4" },
+  { id: "letter", label: "Letter" },
+  { id: "slide", label: "16:9" },
+];
+
+let addPrefs = loadTemplatePrefs(ADD_PAGE_PREFS_KEY, DEFAULT_ADD_PAGE_PREFS);
 
 const selectedPages = new Set();
 let anchorPage = null;
 let multiMode = false;
 
 let thumbsContainer = null;
+let addBar = null;
+let addMainBtn = null;
+let addOptsBtn = null;
+let addTagEl = null;
 let actionBar = null;
 let countLabel = null;
 let deleteBtn = null;
@@ -18,6 +48,268 @@ let observer = null;
 
 const totalPages = () => pdfViewer()?.pagesCount ?? 0;
 const sortedSelected = () => [...selectedPages].sort((a, b) => a - b);
+const defaultInsertAnchor = () =>
+  multiMode && selectedPages.size > 0
+    ? Math.max(...selectedPages)
+    : (pdfViewer()?.currentPageNumber || totalPages() || 1);
+
+function syncAddBar() {
+  if (!addBar || !thumbsContainer) {
+    return;
+  }
+  const thumbsHidden = thumbsContainer.classList.contains("hidden");
+  const count = totalPages();
+  addBar.hidden = thumbsHidden || count <= 0;
+  const readOnly = Boolean(model.readOnlyReason());
+  if (addMainBtn) {
+    addMainBtn.disabled = readOnly;
+    addMainBtn.title = readOnly
+      ? "Cannot add pages to a read-only PDF"
+      : `Add ${layoutLabel(addPrefs.layout).toLowerCase()} page after current page`;
+  }
+  if (addOptsBtn) {
+    addOptsBtn.disabled = readOnly;
+    addOptsBtn.title = readOnly ? "Cannot add pages to a read-only PDF" : "Add page options";
+  }
+  if (addTagEl) {
+    addTagEl.textContent = layoutLabel(addPrefs.layout);
+  }
+}
+
+function runInsertPage(anchor, position, opts) {
+  const max = totalPages();
+  const safeAnchor = Math.max(1, Math.min(max || 1, anchor));
+  const payload = {
+    layout: opts.layout,
+    paper: opts.paper,
+    spacing: opts.spacing,
+    size: opts.size,
+    count: Math.max(1, Math.min(20, Math.floor(Number(opts.count) || 1))),
+    ...(opts.size !== "match" && {
+      orientation: opts.size === "slide" ? "landscape" : "portrait",
+    }),
+  };
+  clearThumbnailSelection();
+  hostCommand("pdf-editor.insertPage", safeAnchor, position, payload);
+}
+
+function openAddPagePopover(anchorEl, targetPage = null) {
+  if (model.readOnlyReason()) {
+    return;
+  }
+  const max = totalPages();
+  const anchor = Number.isInteger(targetPage) && targetPage >= 1
+    ? Math.min(targetPage, max || targetPage)
+    : defaultInsertAnchor();
+
+  const draft = {
+    layout: addPrefs.layout,
+    paper: addPrefs.paper,
+    spacing: addPrefs.spacing,
+    size: addPrefs.size,
+    where: "after",
+    count: 1,
+  };
+
+  const panel = h("div", { className: "pdf-addpage-pop", role: "dialog", "aria-label": "Add page" });
+
+  const render = () => {
+    const layoutCards = LAYOUT_OPTIONS.map((item) =>
+      h(
+        "button",
+        {
+          type: "button",
+          className: `pdf-tpl-card${draft.layout === item.id ? " active" : ""}`,
+          "aria-pressed": String(draft.layout === item.id),
+          onclick: () => {
+            draft.layout = item.id;
+            render();
+          },
+        },
+        h("span", { className: "pdf-tpl-preview", innerHTML: layoutPreviewSvg(item.id, draft.paper) }),
+        h("span", { className: "pdf-tpl-label" }, item.label),
+      ),
+    );
+
+    const paperButtons = PAPER_OPTIONS.map((item) =>
+      h(
+        "button",
+        {
+          type: "button",
+          className: `pdf-paper-btn${draft.paper === item.id ? " active" : ""}`,
+          "aria-pressed": String(draft.paper === item.id),
+          onclick: () => {
+            draft.paper = item.id;
+            render();
+          },
+        },
+        h("span", {
+          className: "pdf-paper-swatch",
+          style: { backgroundColor: item.fill, borderColor: item.stroke },
+        }),
+        h("span", {}, item.label),
+      ),
+    );
+
+    const spacingButtons = SPACING_OPTIONS.map((item) =>
+      h(
+        "button",
+        {
+          type: "button",
+          className: `pdf-seg-btn${draft.spacing === item.id ? " active" : ""}`,
+          disabled: draft.layout === "blank",
+          "aria-pressed": String(draft.spacing === item.id),
+          onclick: () => {
+            draft.spacing = item.id;
+            render();
+          },
+        },
+        item.label,
+      ),
+    );
+
+    const whereChoices = [
+      { id: "after", label: `After p.${anchor}` },
+      { id: "before", label: `Before p.${anchor}` },
+      { id: "end", label: "At end" },
+    ];
+    const whereButtons = whereChoices.map((item) =>
+      h(
+        "button",
+        {
+          type: "button",
+          className: `pdf-seg-btn${draft.where === item.id ? " active" : ""}`,
+          "aria-pressed": String(draft.where === item.id),
+          onclick: () => {
+            draft.where = item.id;
+            render();
+          },
+        },
+        item.label,
+      ),
+    );
+
+    const sizeButtons = ADD_SIZE_CHOICES.map((item) =>
+      h(
+        "button",
+        {
+          type: "button",
+          className: `pdf-seg-btn${draft.size === item.id ? " active" : ""}`,
+          "aria-pressed": String(draft.size === item.id),
+          onclick: () => {
+            draft.size = item.id;
+            render();
+          },
+        },
+        item.label,
+      ),
+    );
+
+    const minusBtn = h(
+      "button",
+      {
+        type: "button",
+        className: "pdf-stepper-btn",
+        "aria-label": "Decrease page count",
+        disabled: draft.count <= 1,
+        onclick: () => {
+          draft.count = Math.max(1, draft.count - 1);
+          render();
+        },
+      },
+      "−",
+    );
+    const plusBtn = h(
+      "button",
+      {
+        type: "button",
+        className: "pdf-stepper-btn",
+        "aria-label": "Increase page count",
+        disabled: draft.count >= 20,
+        onclick: () => {
+          draft.count = Math.min(20, draft.count + 1);
+          render();
+        },
+      },
+      "+",
+    );
+
+    const submitLabel = draft.count === 1 ? "Add Page" : `Add ${draft.count} Pages`;
+    const submitBtn = h(
+      "button",
+      {
+        type: "button",
+        className: "pdf-pop-submit",
+        onclick: () => {
+          addPrefs = {
+            layout: draft.layout,
+            paper: draft.paper,
+            spacing: draft.spacing,
+            size: draft.size,
+          };
+          saveTemplatePrefs(ADD_PAGE_PREFS_KEY, addPrefs);
+          syncAddBar();
+          closeMenu();
+          if (draft.where === "end") {
+            runInsertPage(totalPages() || anchor, "after", draft);
+          } else {
+            runInsertPage(anchor, draft.where, draft);
+          }
+        },
+      },
+      submitLabel,
+    );
+
+    panel.replaceChildren(
+      h(
+        "div",
+        { className: "pdf-pop-section" },
+        h("div", { className: "pdf-pop-label" }, "Layout"),
+        h("div", { className: "pdf-tpl-grid compact" }, layoutCards),
+      ),
+      h(
+        "div",
+        { className: "pdf-pop-section" },
+        h("div", { className: "pdf-pop-label" }, "Paper"),
+        h("div", { className: "pdf-paper-row" }, paperButtons),
+      ),
+      h(
+        "div",
+        { className: "pdf-pop-section" },
+        h("div", { className: "pdf-pop-label" }, "Spacing"),
+        h("div", { className: "pdf-seg-group" }, spacingButtons),
+      ),
+      h(
+        "div",
+        { className: "pdf-pop-section" },
+        h("div", { className: "pdf-pop-label" }, "Where"),
+        h("div", { className: "pdf-seg-group" }, whereButtons),
+      ),
+      h(
+        "div",
+        { className: "pdf-pop-section" },
+        h("div", { className: "pdf-pop-label" }, "Size"),
+        h("div", { className: "pdf-seg-group" }, sizeButtons),
+      ),
+      h(
+        "div",
+        { className: "pdf-pop-footer" },
+        h(
+          "div",
+          { className: "pdf-stepper", role: "group", "aria-label": "Number of pages" },
+          minusBtn,
+          h("span", { className: "pdf-stepper-val" }, String(draft.count)),
+          plusBtn,
+        ),
+        submitBtn,
+      ),
+    );
+  };
+
+  render();
+  const rect = anchorEl.getBoundingClientRect();
+  openPopover(panel, rect.left, rect.bottom + 6);
+}
 
 function ensureThumbCheck(thumb) {
   const imageContainer = thumb.querySelector(":scope > .thumbnailImageContainer");
@@ -169,6 +461,25 @@ export function setupThumbnails() {
   if (!thumbsContainer) {
     return;
   }
+  if (header && !addBar) {
+    addTagEl = h("span", { className: "pdf-thumbs-add-tag" }, layoutLabel(addPrefs.layout));
+    addMainBtn = iconNode("button", ICON.plus, {
+      type: "button",
+      className: "pdf-thumbs-add-main",
+      onclick: () => runInsertPage(defaultInsertAnchor(), "after", { ...addPrefs, count: 1 }),
+    });
+    addMainBtn.append(h("span", {}, "Add Page"), addTagEl);
+    addOptsBtn = iconNode("button", ICON.chevron, {
+      type: "button",
+      className: "pdf-thumbs-add-opts",
+      title: "Add page options",
+      "aria-label": "Add page options",
+      "aria-haspopup": "dialog",
+      onclick: () => openAddPagePopover(addBar),
+    });
+    addBar = h("div", { className: "pdf-thumbs-add-bar", role: "group", "aria-label": "Add page" }, addMainBtn, addOptsBtn);
+    header.append(addBar);
+  }
   if (header && !actionBar) {
     countLabel = h("span", { className: "pdf-thumbs-count" }, "0 selected");
     deleteBtn = iconNode("button", ICON.trash, {
@@ -212,13 +523,17 @@ export function setupThumbnails() {
   pdfApp()?.eventBus?.on("thumbnailsloaded", () => {
     clearThumbnailSelection();
     decorateThumbnails();
+    syncAddBar();
   });
+  pdfApp()?.eventBus?.on("sidebarviewchanged", () => syncAddBar());
   model.onChange(() => {
     if (multiMode) {
       syncVisuals();
     }
+    syncAddBar();
   });
   decorateThumbnails();
+  syncAddBar();
 }
 
 export function clearThumbnailSelection() {
@@ -289,6 +604,7 @@ export function thumbnailContextMenu(target) {
       { label: "Move Page Down", action: () => hostCommand("pdf-editor.movePageDown", pageNum), disabled: readOnly || pageNum >= max },
       { label: "Insert Blank Page Before", action: () => hostCommand("pdf-editor.insertBlankPageBefore", pageNum), disabled: readOnly },
       { label: "Insert Blank Page After", action: () => hostCommand("pdf-editor.insertBlankPageAfter", pageNum), disabled: readOnly },
+      { label: "Add Page with Layout…", action: () => openAddPagePopover(thumb, pageNum), disabled: readOnly },
       ...(rangeItems.length ? [{ separator: true }, ...rangeItems] : []),
     ];
   }

@@ -797,7 +797,7 @@ function routeKey(event) {
     selectAllThumbnails();
     return;
   }
-  if (withModifier && !event.shiftKey && !event.target?.closest?.(".pdf-dialog-backdrop, .ps-palette-backdrop")) {
+  if (withModifier && !event.shiftKey && !event.target?.closest?.(".pdf-dialog-backdrop, .ps-palette-backdrop, .ps-newpdf-backdrop, .ps-web-modal-backdrop")) {
     if (event.code === "Digit1" || key === "&") {
       swallow(event);
       setScrollMode(0);
@@ -820,14 +820,14 @@ function routeKey(event) {
     }
   }
   // Every other key in a field or a dialog (the signature pad) belongs to it.
-  if (typing || event.target.closest?.(".pdf-dialog-backdrop")) {
+  if (typing || event.target.closest?.(".pdf-dialog-backdrop, .ps-newpdf-backdrop, .ps-web-modal-backdrop")) {
     return;
   }
   if (
     !event.ctrlKey &&
     !event.metaKey &&
     !event.altKey &&
-    !event.target?.closest?.(".ps-palette-backdrop") &&
+    !event.target?.closest?.(".ps-palette-backdrop, .ps-newpdf-backdrop, .ps-web-modal-backdrop") &&
     (event.key === "<" || (!event.shiftKey && event.key === "`"))
   ) {
     swallow(event);

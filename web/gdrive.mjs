@@ -519,3 +519,41 @@ export async function uploadFile(fileId, bytes, { interactive = false } = {}) {
     return uploadMedia(fileId, blob, { interactive });
   });
 }
+
+export async function createPdfFile(parentId, fileName, bytes, { interactive = true } = {}) {
+  const baseName = /\.pdf$/i.test(fileName) ? fileName : `${fileName}.pdf`;
+  const stem = baseName.slice(0, -4);
+  let finalName = baseName;
+  for (let attempt = 2; attempt <= 20; attempt++) {
+    const existing = await findChildByName(parentId, finalName, "application/pdf", { interactive: false }).catch(() => null);
+    if (!existing) break;
+    finalName = `${stem} ${attempt}.pdf`;
+  }
+  const boundary = `pdfstudio_${Date.now().toString(16)}`;
+  const metadata = JSON.stringify({
+    name: finalName,
+    parents: [parentId],
+    mimeType: "application/pdf",
+  });
+  const preamble =
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${metadata}\r\n` +
+    `--${boundary}\r\n` +
+    `Content-Type: application/pdf\r\n\r\n`;
+  const epilogue = `\r\n--${boundary}--`;
+  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const body = new Blob([preamble, data, epilogue]);
+  const url =
+    "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,parents,modifiedTime";
+  const resp = await driveFetch(
+    url,
+    {
+      method: "POST",
+      headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
+      body,
+    },
+    { interactive, timeoutMs: TRANSFER_TIMEOUT_MS },
+  );
+  return resp.json();
+}

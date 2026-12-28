@@ -1810,6 +1810,7 @@ const PAGE_COMMANDS = new Set([
   "pdf-editor.movePageDown",
   "pdf-editor.insertBlankPageBefore",
   "pdf-editor.insertBlankPageAfter",
+  "pdf-editor.insertPage",
 ]);
 
 async function runPageCommand(command, args) {
@@ -1821,7 +1822,7 @@ async function runPageCommand(command, args) {
     toast("Cannot edit pages: document is read-only", "error");
     return;
   }
-  const { deletePages, rotatePages, perform, pageAfter } = await getPdfEngine();
+  const { deletePages, rotatePages, perform, pageAfter, insertPageWithTemplate } = await getPdfEngine();
   const snap = await requestSnapshot(true);
   let label = "Edit Pages";
   let transform;
@@ -1892,6 +1893,17 @@ async function runPageCommand(command, args) {
       transform = (bytes) => perform("insert-after", bytes, page);
       targetPage = pageAfter("insert-after", page);
       message = "Inserted blank page";
+      break;
+    }
+    case "pdf-editor.insertPage": {
+      if (!Number.isInteger(page)) return;
+      const position = args?.[1] === "before" ? "before" : "after";
+      const opts = args?.[2] && typeof args[2] === "object" ? args[2] : {};
+      const count = Math.max(1, Math.min(50, Math.floor(Number(opts.count) || 1)));
+      label = count > 1 ? `Insert ${count} Pages` : "Insert Page";
+      transform = (bytes) => insertPageWithTemplate(bytes, page, position, { ...opts, count });
+      targetPage = position === "before" ? page : page + 1;
+      message = count > 1 ? `Added ${count} pages` : "Added page";
       break;
     }
     default:
@@ -2042,6 +2054,107 @@ function pickLocalFile(accept) {
     input.addEventListener("change", () => resolve(input.files?.[0] ?? null));
     input.click();
   });
+}
+
+function sanitizePdfFilename(rawName) {
+  let clean = String(rawName ?? "")
+    .replaceAll("\0", "")
+    .replace(/[/\\]/g, "-")
+    .replace(/^\.+/, "")
+    .trim();
+  if (!clean) clean = "Untitled";
+  if (!/\.pdf$/i.test(clean)) clean += ".pdf";
+  return clean;
+}
+
+async function createNewPdfInWorkspace(options = {}) {
+  const { createPdf, parsePdf } = await getPdfEngine();
+  const bytes = await createPdf(options);
+  const fileName = sanitizePdfFilename(options.name);
+  let ws = getWorkspace(state.activeWorkspace);
+
+  const prevFile = activeFile;
+  if (prevFile) {
+    await flushCurrentFileEdits();
+    if (openDocs.get(prevFile)?.dirty) {
+      scheduleDocAutosave(prevFile, { immediate: true });
+    }
+  }
+
+  if (ws?.source === "gdrive" && ws.folderId && navigator.onLine && gdrive.getClientId()) {
+    const parentId = options.subfolderId || ws.folderId;
+    const created = await gdrive.createPdfFile(parentId, fileName, bytes, { interactive: true });
+    const filePath = `gdrive:${created.id}`;
+    const relPath = options.subfolderName ? `${options.subfolderName}/${created.name}` : created.name;
+    const parsed = await parsePdf(bytes);
+    const doc = new BrowserPdfDoc(
+      filePath,
+      {
+        name: created.name,
+        relPath,
+        source: "gdrive",
+        driveId: created.id,
+        folderId: ws.folderId,
+        parentId,
+        modifiedTime: created.modifiedTime ?? new Date().toISOString(),
+        pageCount: parsed.pageCount ?? null,
+        unbaked: false,
+        pdfBytesDirty: false,
+      },
+      bytes,
+      parsed,
+    );
+    openDocs.set(filePath, doc);
+    await putCachedFile(buildCachedRecord(doc));
+    driveMetaCache.set(filePath, {
+      name: created.name,
+      relPath,
+      driveId: created.id,
+      folderId: ws.folderId,
+      parentId,
+      modifiedTime: doc.modifiedTime,
+    });
+    const cachedIndex = await getMeta(`ws-index:${ws.folderId}`, null).catch(() => null);
+    if (cachedIndex && Array.isArray(cachedIndex.pdfs)) {
+      const nextPdfs = [
+        ...cachedIndex.pdfs,
+        { id: created.id, path: filePath, name: created.name, relPath, modifiedTime: doc.modifiedTime, parentId },
+      ].sort((a, b) => (a.relPath || a.name).localeCompare(b.relPath || b.name));
+      void setMeta(`ws-index:${ws.folderId}`, { ...cachedIndex, pdfs: nextPdfs, updatedAt: Date.now() }).catch(() => undefined);
+    }
+    const ok = await loadFileIntoViewer(filePath, {
+      name: created.name,
+      relPath,
+      driveId: created.id,
+      folderId: ws.folderId,
+      parentId,
+      modifiedTime: doc.modifiedTime,
+    });
+    if (ok) toast(`Created ${created.name} in Google Drive`);
+    return ok;
+  }
+
+  if (!ws) {
+    ws = touchWorkspace("local:default", { name: "Local PDFs", source: "local", folderId: "local" });
+  }
+  const id = `local:new-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
+  const folderId = ws.folderId || "local";
+  await putCachedFile({
+    id,
+    name: fileName,
+    relPath: fileName,
+    source: "local",
+    driveId: null,
+    folderId,
+    bytes,
+    dirty: false,
+  });
+  openDocs.delete(id);
+  const ok = await loadFileIntoViewer(id, { name: fileName, relPath: fileName, source: "local" });
+  if (ok) {
+    toast(ws.source === "gdrive" ? `Created ${fileName} locally (offline)` : `Created ${fileName}`);
+  }
+  return ok;
 }
 
 async function openLocalPdfDialog() {
@@ -2383,6 +2496,14 @@ function openIpadHubModal() {
   wsLabel.textContent = "Workspaces";
   const wsActions = document.createElement("div");
   wsActions.className = "ps-hub-head-actions";
+  const newPdfBtn = document.createElement("button");
+  newPdfBtn.type = "button";
+  newPdfBtn.className = "ps-hub-mini-btn";
+  newPdfBtn.textContent = "+ New PDF";
+  newPdfBtn.onclick = () => {
+    close();
+    window.dispatchEvent(new CustomEvent("ps:open-new-pdf"));
+  };
   const addDriveBtn = document.createElement("button");
   addDriveBtn.type = "button";
   addDriveBtn.className = "ps-hub-mini-btn";
@@ -2399,7 +2520,7 @@ function openIpadHubModal() {
     close();
     void openLocalPdfDialog();
   };
-  wsActions.append(addDriveBtn, addLocalBtn);
+  wsActions.append(newPdfBtn, addDriveBtn, addLocalBtn);
   wsHead.append(wsLabel, wsActions);
 
   const wsStrip = document.createElement("div");
@@ -3061,6 +3182,25 @@ globalThis.pdfStudio = {
       case "shell:remove-workspace":
         removeWorkspace(args[0]);
         return getShellState();
+      case "shell:list-subfolders": {
+        const ws = getWorkspace(state.activeWorkspace);
+        if (!ws || ws.source !== "gdrive" || !ws.folderId) return [];
+        const cachedIndex = await getMeta(`ws-index:${ws.folderId}`, null).catch(() => null);
+        if (cachedIndex && Array.isArray(cachedIndex.folders) && cachedIndex.folders.length > 0) {
+          return cachedIndex.folders.map((f) => ({ id: f.id, name: f.name, relPath: f.name }));
+        }
+        if (navigator.onLine && gdrive.getClientId() && gdrive.isSignedIn()) {
+          try {
+            const folders = await gdrive.listFolders(ws.folderId, { interactive: false });
+            return folders.map((f) => ({ id: f.id, name: f.name, relPath: f.name }));
+          } catch {
+            return [];
+          }
+        }
+        return [];
+      }
+      case "shell:create-pdf":
+        return createNewPdfInWorkspace(args[0]);
       case "shell:list-pdfs": {
         const ws = getWorkspace(state.activeWorkspace);
         if (!ws) return [];

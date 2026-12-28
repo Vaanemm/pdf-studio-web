@@ -410,3 +410,342 @@ body.pdf-studio-minimal .ps-drag-strip {
 .ps-tab-row:not(.active) .ps-tab-close:hover {
   background: light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.14));
 }
+
+/* --- New PDF Modal ------------------------------------------------------------------ */
+
+.ps-empty-btn-primary {
+  border-color: transparent;
+  background: light-dark(#0066ff, #0a84ff);
+  color: #ffffff;
+}
+
+.ps-empty-btn-primary:hover {
+  background: light-dark(#0057db, #1f8fff);
+}
+
+.ps-newpdf-backdrop {
+  align-items: center;
+  padding: 20px;
+}
+
+.ps-newpdf-modal {
+  width: min(520px, 94vw);
+  max-height: 88vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  border-radius: 14px;
+  box-sizing: border-box;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  background: light-dark(rgba(255, 255, 255, 0.98), rgba(34, 34, 38, 0.98));
+  color: light-dark(#1a1a1d, #f2f2f7);
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.14));
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+}
+
+.ps-newpdf-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ps-newpdf-title-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ps-newpdf-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.ps-newpdf-badge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: light-dark(rgba(0, 102, 255, 0.12), rgba(10, 132, 255, 0.24));
+  color: light-dark(#0055cc, #64b0ff);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ps-newpdf-close {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border: none;
+  border-radius: 50%;
+  background: light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.1));
+  color: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ps-newpdf-close:hover {
+  background: light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.16));
+}
+
+.ps-newpdf-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ps-newpdf-grow {
+  flex: 1;
+  min-width: 140px;
+}
+
+.ps-newpdf-folder-field {
+  flex: 0 1 190px;
+  min-width: 140px;
+}
+
+.ps-newpdf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ps-newpdf-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: light-dark(rgba(0, 0, 0, 0.5), rgba(255, 255, 255, 0.48));
+}
+
+.ps-newpdf-name,
+.ps-newpdf-select {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.15), rgba(255, 255, 255, 0.18));
+  background: light-dark(#ffffff, #242428);
+  color: inherit;
+  font-size: 13px;
+  box-sizing: border-box;
+  outline: none;
+}
+
+.ps-newpdf-name:focus,
+.ps-newpdf-select:focus {
+  border-color: light-dark(#0066ff, #0a84ff);
+  box-shadow: 0 0 0 2px light-dark(rgba(0, 102, 255, 0.18), rgba(10, 132, 255, 0.28));
+}
+
+.ps-newpdf-layouts {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
+}
+
+.ps-newpdf-layout-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 6px 7px;
+  border-radius: 10px;
+  border: 1.5px solid light-dark(rgba(0, 0, 0, 0.11), rgba(255, 255, 255, 0.14));
+  background: light-dark(#f8f8fa, #2a2a2f);
+  color: inherit;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, transform 100ms ease;
+}
+
+.ps-newpdf-layout-card:hover {
+  background: light-dark(#f0f2f7, #323238);
+}
+
+.ps-newpdf-layout-card.active {
+  border-color: light-dark(#0066ff, #0a84ff);
+  background: light-dark(rgba(0, 102, 255, 0.08), rgba(10, 132, 255, 0.18));
+}
+
+.ps-newpdf-layout-preview {
+  display: block;
+  width: 50px;
+  height: 64px;
+}
+
+.ps-newpdf-layout-preview > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.1));
+}
+
+.ps-newpdf-layout-label {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.ps-newpdf-paper-group {
+  display: flex;
+  gap: 6px;
+}
+
+.ps-newpdf-paper-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.16));
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ps-newpdf-paper-btn.active {
+  border-color: light-dark(#0066ff, #0a84ff);
+  background: light-dark(rgba(0, 102, 255, 0.1), rgba(10, 132, 255, 0.2));
+}
+
+.ps-newpdf-paper-dot {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1.5px solid #cbd5e1;
+  box-sizing: border-box;
+}
+
+.ps-newpdf-seg {
+  display: flex;
+  gap: 3px;
+  height: 32px;
+  padding: 3px;
+  border-radius: 8px;
+  box-sizing: border-box;
+  background: light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.09));
+}
+
+.ps-newpdf-seg-btn {
+  flex: 1;
+  min-width: 60px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ps-newpdf-seg-btn.active {
+  background: light-dark(#ffffff, #3d3d42);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+.ps-newpdf-seg-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.ps-newpdf-stepper {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.15), rgba(255, 255, 255, 0.18));
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.ps-newpdf-stepper-btn {
+  width: 30px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.ps-newpdf-stepper-btn:hover:not(:disabled) {
+  background: light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.1));
+}
+
+.ps-newpdf-stepper-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.ps-newpdf-pages-input {
+  width: 44px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+  outline: none;
+  font-variant-numeric: tabular-nums;
+  -moz-appearance: textfield;
+}
+
+.ps-newpdf-pages-input::-webkit-inner-spin-button,
+.ps-newpdf-pages-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.ps-newpdf-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.1));
+}
+
+.ps-newpdf-btn {
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.18));
+  background: light-dark(#f2f2f7, #2c2c2e);
+  color: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ps-newpdf-btn:hover:not(:disabled) {
+  filter: brightness(0.96);
+}
+
+.ps-newpdf-btn.primary {
+  border-color: transparent;
+  background: light-dark(#0066ff, #0a84ff);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.ps-newpdf-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+@media (max-width: 520px) {
+  .ps-newpdf-layouts {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}

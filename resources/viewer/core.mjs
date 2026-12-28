@@ -256,6 +256,8 @@ export const ICON = {
   image: svgIcon(outline("M2 3h12v10H2Z") + outline("M2 11l3.5-3.5 3 3 2-2L14 12") + `<circle cx="10.5" cy="5.8" r="1.2" fill="currentColor"/>`),
   comments: svgIcon(outline("M2 2.5h12v8.5H8.5L5 14v-3H2Z") + outline("M10.5 2.5v8.5")),
   more: svgIcon(`<circle cx="3.5" cy="8" r="1.3" fill="currentColor"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><circle cx="12.5" cy="8" r="1.3" fill="currentColor"/>`),
+  plus: svgIcon(outline("M8 3v10M3 8h10", 1.5)),
+  filePlus: svgIcon(outline("M3.5 2h6L13 5.5V14H3.5Z") + outline("M9.5 2v3.5H13") + outline("M8.25 7.5v4M6.25 9.5h4", 1.3)),
   close: svgIcon(outline("M4 4l8 8M12 4l-8 8")),
   chevron: svgIcon(outline("M4.5 6.5 8 10l3.5-3.5")),
   check: svgIcon(outline("M2.8 8.6c1 .7 2 1.8 3 3.4 1.6-3.4 3.9-6.1 7.4-8.3", 1.8)),
