@@ -1044,7 +1044,22 @@ function queueHover(event) {
 function onContextMenu(event) {
   const { target, clientX: x, clientY: y } = event;
   // Text fields keep the browser's cut/copy/paste menu, and pdf.js's own popups are left alone.
-  if (isTextInput(target) || target.closest?.(".pdf-menu-root, #toolbarContainer, .doorHanger, .doorHangerRight, dialog")) {
+  if (isTextInput(target) || target.closest?.(".pdf-menu-root, .doorHanger, .doorHangerRight, dialog")) {
+    return;
+  }
+  if (target.closest?.("#thumbnailsView")) {
+    event.preventDefault();
+    event.stopPropagation();
+    hidePeek();
+    closeMenu();
+    hideSelectionBar();
+    const items = thumbnailContextMenu(target);
+    if (items?.length) {
+      openMenu(items, x, y);
+    }
+    return;
+  }
+  if (target.closest?.("#toolbarContainer")) {
     return;
   }
   event.preventDefault();
@@ -1052,13 +1067,6 @@ function onContextMenu(event) {
   hidePeek();
   closeMenu();
   hideSelectionBar();
-  if (target.closest?.("#thumbnailsView")) {
-    const items = thumbnailContextMenu(target);
-    if (items?.length) {
-      openMenu(items, x, y);
-    }
-    return;
-  }
   // Snapshot the selection now; the browser may clear it before a menu item is picked.
   const selection = snapshotSelection();
   const id = noteIconOf(target)?.dataset.id ?? target.closest?.(".pdf-card")?.dataset.id ?? (target.closest?.(".pdf-popup") ? cardId() : null);

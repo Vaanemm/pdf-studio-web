@@ -110,6 +110,7 @@ function setEmptyState(show, workspace) {
   grid.className = "ps-shortcuts-grid";
   const shortcuts = [
     ["Cmd+N", "New PDF in workspace"],
+    ["Option+N", "Add page (sidebar layout)"],
     ["Cmd+O", "Open PDF (Finder)"],
     ["Cmd+Shift+O", "Open course folder"],
     ["Alt+R / Ctrl+R", "Switch course workspace"],

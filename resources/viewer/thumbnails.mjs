@@ -65,7 +65,7 @@ function syncAddBar() {
     addMainBtn.disabled = readOnly;
     addMainBtn.title = readOnly
       ? "Cannot add pages to a read-only PDF"
-      : `Add ${layoutLabel(addPrefs.layout).toLowerCase()} page after current page`;
+      : `Add ${layoutLabel(addPrefs.layout).toLowerCase()} page after current page (⌥N)`;
   }
   if (addOptsBtn) {
     addOptsBtn.disabled = readOnly;
@@ -74,6 +74,13 @@ function syncAddBar() {
   if (addTagEl) {
     addTagEl.textContent = layoutLabel(addPrefs.layout);
   }
+}
+
+export function addPageWithCurrentTemplate() {
+  if (!pdfViewer()?.pdfDocument || model.readOnlyReason()) {
+    return;
+  }
+  runInsertPage(defaultInsertAnchor(), "after", { ...addPrefs, count: 1 });
 }
 
 function runInsertPage(anchor, position, opts) {
@@ -466,7 +473,7 @@ export function setupThumbnails() {
     addMainBtn = iconNode("button", ICON.plus, {
       type: "button",
       className: "pdf-thumbs-add-main",
-      onclick: () => runInsertPage(defaultInsertAnchor(), "after", { ...addPrefs, count: 1 }),
+      onclick: () => addPageWithCurrentTemplate(),
     });
     addMainBtn.append(h("span", {}, "Add Page"), addTagEl);
     addOptsBtn = iconNode("button", ICON.chevron, {
@@ -525,6 +532,8 @@ export function setupThumbnails() {
     decorateThumbnails();
     syncAddBar();
   });
+  pdfApp()?.eventBus?.on("pagesinit", () => syncAddBar());
+  pdfApp()?.eventBus?.on("pagesloaded", () => syncAddBar());
   pdfApp()?.eventBus?.on("sidebarviewchanged", () => syncAddBar());
   model.onChange(() => {
     if (multiMode) {

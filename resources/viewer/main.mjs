@@ -15,7 +15,7 @@ import { adjustMagnifierZoom, closeMagnifier, magnifierOpen, setupMagnifier, tog
 import { setupPencilUi } from "./pencil.mjs";
 import { setupPinchZoom } from "./pinch.mjs";
 import { setupPointer } from "./pointer.mjs";
-import { clearThumbnailSelection, deleteSelectedThumbnails, hasThumbnailSelection, selectAllThumbnails, setupThumbnails } from "./thumbnails.mjs";
+import { addPageWithCurrentTemplate, clearThumbnailSelection, deleteSelectedThumbnails, hasThumbnailSelection, selectAllThumbnails, setupThumbnails } from "./thumbnails.mjs";
 import { setupToolbar } from "./toolbar.mjs";
 import { TEXT_MARKS, activeTool, backToSelect, chooseTool, documentTextStyle, lastHighlightHeightOf, onFreetextStyleChange, onToolChange, setDocumentMarkerHeight, setDocumentTextStyle, setToolStyle, toolStyle } from "./tools.mjs";
 import { closeMenu, menuOpen, setupTooltips } from "./ui.mjs";
@@ -117,6 +117,9 @@ window.addEventListener("message", async (event) => {
         break;
       case "toggle-magnifier":
         toggleMagnifier();
+        break;
+      case "add-page":
+        addPageWithCurrentTemplate();
         break;
     }
   } catch (error) {
@@ -475,15 +478,39 @@ async function loadDocument({ data, annotations, readOnly, page, viewState, file
   setDocumentMarkerHeight(lastHighlightHeightOf(annotations));
   showReadOnlyBanner(readOnly);
 
+  const rawBytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  const openWithRetry = async () => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        PDFViewerApplicationOptions.set("workerPort", await startWorker());
+        await pdfApp().open({ data: rawBytes.slice(), filename: config.fileName, useWorkerFetch: false });
+        if (pdfApp().pdfDocument) {
+          return;
+        }
+        if (attempt === 0) {
+          resetWorker();
+          continue;
+        }
+        throw new Error("PDF viewer did not initialize a document.");
+      } catch (err) {
+        if (attempt === 0) {
+          resetWorker();
+          continue;
+        }
+        throw err;
+      }
+    }
+  };
+
   const pagesInit = waitForEvent("pagesinit");
   const documentInit = waitForEvent("documentinit");
   const pagesLoaded = waitForEvent("pagesloaded");
   pagesSettled = pagesLoaded.promise;
   try {
-    PDFViewerApplicationOptions.set("workerPort", await startWorker());
-    await pdfApp().open({ data, filename: config.fileName, useWorkerFetch: false });
+    await openWithRetry();
     const fallback = pagesInit.promise.then(() => new Promise((resolve) => setTimeout(resolve, 350)));
-    await Promise.race([documentInit.promise, fallback]);
+    const hardTimeout = new Promise((resolve) => setTimeout(resolve, 4000));
+    await Promise.race([documentInit.promise, fallback, hardTimeout]);
     pagesInit.cancel();
     documentInit.cancel();
   } catch (error) {
@@ -491,15 +518,31 @@ async function loadDocument({ data, annotations, readOnly, page, viewState, file
     documentInit.cancel();
     pagesLoaded.cancel();
     pagesSettled = Promise.resolve();
+    resetWorker();
     if (gen === loadGeneration) {
       restoringView = false;
       pendingViewState = null;
     }
+    toHost({
+      type: "load-failed",
+      filePath: filePath ?? currentFilePath,
+      message: error instanceof Error ? error.message : String(error),
+    });
     throw error;
   }
   if (gen !== loadGeneration) {
     return;
   }
+  if (!pdfApp().pdfDocument) {
+    pagesLoaded.cancel();
+    pagesSettled = Promise.resolve();
+    restoringView = false;
+    pendingViewState = null;
+    const msg = "PDF failed to display. Please try opening it again.";
+    toHost({ type: "load-failed", filePath: filePath ?? currentFilePath, message: msg });
+    throw new Error(msg);
+  }
+  toHost({ type: "loaded", filePath: currentFilePath });
   watchFormEdits();
   attachAllLayers();
   restoreView(previous, page ?? viewState?.page);
@@ -592,6 +635,12 @@ async function startWorker() {
     .then((response) => response.blob())
     .then((source) => new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })), { type: "module" }));
   return workerReady;
+}
+
+function resetWorker() {
+  const prev = workerReady;
+  workerReady = null;
+  prev?.then((w) => w.terminate()).catch(() => undefined);
 }
 
 // Tell the host about form input after a pause. It replies by taking a snapshot, and taking one clears
@@ -821,6 +870,20 @@ function routeKey(event) {
   }
   // Every other key in a field or a dialog (the signature pad) belongs to it.
   if (typing || event.target.closest?.(".pdf-dialog-backdrop, .ps-newpdf-backdrop, .ps-web-modal-backdrop")) {
+    return;
+  }
+  if (
+    event.altKey &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    event.code === "KeyN" &&
+    !event.target?.closest?.(".ps-palette-backdrop")
+  ) {
+    swallow(event);
+    if (!event.repeat) {
+      addPageWithCurrentTemplate();
+    }
     return;
   }
   if (

@@ -343,6 +343,9 @@ class BrowserPdfDoc {
       return null;
     }
     const parsed = await parsePdf(nextBaseBytes);
+    if (parsed.readOnly) {
+      throw new Error(parsed.readOnly);
+    }
     const prev = {
       baseBytes: this.state.baseBytes,
       viewBytes: this.state.viewBytes,
@@ -442,6 +445,8 @@ const shellListeners = new Set();
 const stickyShellActions = new Map();
 const pendingSnapshots = new Map();
 let activeFile = null;
+let activeFileLoaded = false;
+let pageCommandQueue = Promise.resolve();
 let viewerReady = false;
 let pendingReqId = 1;
 let saveQueue = Promise.resolve();
@@ -857,6 +862,7 @@ async function reloadActiveFileWithDoc(filePath, freshDoc, { toastMessage } = {}
   openDocs.set(filePath, freshDoc);
   remoteNewerFiles.delete(filePath);
   if (filePath === activeFile) {
+    activeFileLoaded = false;
     postToViewer({
       type: "load",
       ...freshDoc.viewPayload(),
@@ -1336,6 +1342,7 @@ async function loadFileIntoViewer(filePath, meta = {}) {
   }
   const entry = ensureOpenFile(wsPath, filePath, { name: doc.name, relPath: mergedMeta.relPath || doc.name, source: doc.source, driveId: doc.driveId });
   activeFile = filePath;
+  activeFileLoaded = false;
   document.title = doc.name;
 
   const viewState = {
@@ -1787,6 +1794,7 @@ function performUndoRedo(isRedo) {
   if (res.needsFullReload) {
     const ws = getWorkspace(state.activeWorkspace);
     const entry = ws?.openFiles.find((f) => f.path === activeFile);
+    activeFileLoaded = false;
     postToViewer({
       type: "load",
       ...doc.viewPayload(),
@@ -1813,7 +1821,15 @@ const PAGE_COMMANDS = new Set([
   "pdf-editor.insertPage",
 ]);
 
-async function runPageCommand(command, args) {
+function runPageCommand(command, args) {
+  const next = pageCommandQueue
+    .catch(() => undefined)
+    .then(() => runPageCommandInner(command, args));
+  pageCommandQueue = next;
+  return next;
+}
+
+async function runPageCommandInner(command, args) {
   if (!activeFile) return;
   const targetFile = activeFile;
   const doc = openDocs.get(targetFile);
@@ -1923,6 +1939,7 @@ async function runPageCommand(command, args) {
       scrollMode: validScrollMode(snap?.viewState?.scrollMode ?? entry?.scrollMode),
       spreadMode: validSpreadMode(snap?.viewState?.spreadMode ?? entry?.spreadMode),
     };
+    activeFileLoaded = false;
     postToViewer({
       type: "load",
       ...doc.viewPayload(),
@@ -1956,6 +1973,7 @@ async function switchWorkspace(wsPath, { openPicker = true } = {}) {
     toast(`Workspace: ${ws.name}`);
   } else {
     activeFile = null;
+    activeFileLoaded = false;
     sendEmptyState();
     toast(`Workspace: ${ws.name}`);
     if (openPicker) {
@@ -1966,7 +1984,7 @@ async function switchWorkspace(wsPath, { openPicker = true } = {}) {
 }
 
 async function openFile(filePath, meta = {}) {
-  if (activeFile === filePath) return true;
+  if (activeFile === filePath && activeFileLoaded) return true;
   const prevFile = activeFile;
   if (prevFile) {
     await flushCurrentFileEdits();
@@ -2012,6 +2030,7 @@ async function closeSpecificFile(filePath) {
       await loadFileIntoViewer(nextPath);
     } else {
       activeFile = null;
+      activeFileLoaded = false;
       sendEmptyState();
     }
   }
@@ -3060,6 +3079,20 @@ async function handleViewerMessage(msg) {
         sendEmptyState();
       }
       void syncOfflineFiles();
+      break;
+    }
+    case "loaded": {
+      const target = msg.filePath || activeFile;
+      if (!target || target === activeFile) {
+        activeFileLoaded = true;
+      }
+      break;
+    }
+    case "load-failed": {
+      const target = msg.filePath || activeFile;
+      if (!target || target === activeFile) {
+        activeFileLoaded = false;
+      }
       break;
     }
     case "edit": {
