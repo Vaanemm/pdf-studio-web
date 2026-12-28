@@ -13,6 +13,7 @@ import {
   listCachedFilesInFolder,
   listDirtyFiles,
   putCachedFile,
+  putDraft,
   setMeta,
 } from "./storage.mjs";
 
@@ -281,6 +282,7 @@ class BrowserPdfDoc {
     this.undoStack = [];
     this.redoStack = [];
     this.dirty = false;
+    this.revision = 0;
   }
 
   get baseBytes() {
@@ -321,6 +323,7 @@ class BrowserPdfDoc {
       this.pdfBytesDirty = true;
     }
     this.state = next;
+    this.revision += 1;
     this.dirty = true;
     emitSyncState();
     return { needsFullReload: (prev.formData ?? null) !== (next.formData ?? null) || prev.viewBytes !== next.viewBytes };
@@ -359,6 +362,7 @@ class BrowserPdfDoc {
       formData: null,
     };
     this.baseAnnotations = cloneAnnotations(this.state.annotations);
+    this.revision += 1;
     this.dirty = true;
     emitSyncState();
     return { needsFullReload: true };
@@ -370,6 +374,7 @@ class BrowserPdfDoc {
     const prev = this.state;
     this.redoStack.push({ label: entry.label, state: prev });
     this.state = entry.state;
+    this.revision += 1;
     this.dirty = true;
     emitSyncState();
     return {
@@ -385,6 +390,7 @@ class BrowserPdfDoc {
     const prev = this.state;
     this.undoStack.push({ label: entry.label, state: prev });
     this.state = entry.state;
+    this.revision += 1;
     this.dirty = true;
     emitSyncState();
     return {
@@ -441,6 +447,9 @@ let pendingReqId = 1;
 let saveQueue = Promise.resolve();
 let syncingNow = false;
 let bakingNow = false;
+const IPAD_LOCAL_AUTOSAVE_MS = 600;
+const IPAD_DRIVE_AUTOSAVE_MS = 3500;
+const autosaveTimers = new Map();
 let lastFreshnessCheckAt = 0;
 let freshnessCheckInFlight = false;
 
@@ -499,6 +508,188 @@ function buildCachedRecord(doc, overrides = {}) {
   };
 }
 
+function buildDraftRecord(doc, overrides = {}) {
+  return {
+    id: doc.id,
+    annotations: cloneAnnotations(doc.state.annotations),
+    baseAnnotations: Array.isArray(doc.baseAnnotations) ? cloneAnnotations(doc.baseAnnotations) : null,
+    parentId: doc.parentId ?? null,
+    pageCount: doc.pageCount ?? null,
+    sidecarId: doc.sidecarId ?? null,
+    sidecarUpdatedAt: doc.sidecarUpdatedAt ?? null,
+    sidecarDriveModifiedTime: doc.sidecarDriveModifiedTime ?? null,
+    unbaked: Boolean(doc.unbaked),
+    pdfBytesDirty: Boolean(doc.pdfBytesDirty),
+    dirty: Boolean(doc.dirty),
+    updatedAt: Date.now(),
+    ...overrides,
+  };
+}
+
+function cancelDocAutosave(filePath) {
+  if (!filePath) return;
+  const entry = autosaveTimers.get(filePath);
+  if (!entry) return;
+  clearTimeout(entry.localTimer);
+  clearTimeout(entry.driveTimer);
+  autosaveTimers.delete(filePath);
+}
+
+async function persistDocDraftLocally(doc) {
+  if (!doc) return;
+  const targetRev = doc.revision;
+  if (doc.source !== "gdrive" && !doc.pdfBytesDirty) {
+    await putDraft(buildDraftRecord(doc, { dirty: false, unbaked: false }));
+    if (doc.revision === targetRev) {
+      doc.dirty = false;
+      doc.baseAnnotations = cloneAnnotations(doc.state.annotations);
+      emitSyncState();
+    }
+    return;
+  }
+  await putDraft(buildDraftRecord(doc));
+}
+
+function autosaveDriveSidecar(filePath) {
+  const run = async () => {
+    const doc = openDocs.get(filePath);
+    if (
+      !doc ||
+      !doc.dirty ||
+      doc.source !== "gdrive" ||
+      !doc.driveId ||
+      doc.pdfBytesDirty ||
+      !navigator.onLine ||
+      !gdrive.getClientId() ||
+      !gdrive.isSignedIn()
+    ) {
+      return false;
+    }
+    const targetRev = doc.revision;
+    const localAnnotations = cloneAnnotations(doc.state.annotations);
+    syncingNow = true;
+    emitSyncState();
+    try {
+      const nowIso = new Date().toISOString();
+      doc.unbaked = true;
+      await putDraft(buildDraftRecord(doc, { sidecarUpdatedAt: nowIso }));
+
+      const parentId = await resolveParentId(doc, { interactive: false });
+      if (!parentId) {
+        return false;
+      }
+
+      let annotationsToWrite = localAnnotations;
+      let mergedWithRemote = false;
+      const remoteSidecar = await gdrive.findSidecarFile(parentId, doc.name, { interactive: false }).catch(() => null);
+      if (isSidecarNewer(remoteSidecar, doc.sidecarDriveModifiedTime)) {
+        const remoteSc = await gdrive.downloadSidecar(remoteSidecar.id, { interactive: false }).catch(() => null);
+        if (
+          remoteSc &&
+          Array.isArray(remoteSc.annotations) &&
+          (!remoteSc.pageCount || !doc.pageCount || remoteSc.pageCount === doc.pageCount)
+        ) {
+          const { mergeAnnotationLists } = await getPdfEngine();
+          const merged = mergeAnnotationLists(doc.baseAnnotations, localAnnotations, remoteSc.annotations);
+          annotationsToWrite = merged.annotations;
+          mergedWithRemote = merged.changedFromLocal;
+        }
+      }
+
+      const payload = {
+        version: 1,
+        fileName: doc.name,
+        updatedAt: nowIso,
+        updatedBy: "ipad",
+        pdfModifiedTime: doc.modifiedTime ?? null,
+        pageCount: doc.pageCount ?? null,
+        annotations: cloneAnnotations(annotationsToWrite),
+      };
+      const uploaded = await gdrive.uploadSidecar(parentId, doc.name, payload, {
+        sidecarId: doc.sidecarId ?? remoteSidecar?.id ?? null,
+        interactive: false,
+      });
+
+      doc.parentId = parentId;
+      doc.sidecarId = uploaded?.id ?? doc.sidecarId ?? remoteSidecar?.id ?? null;
+      doc.sidecarUpdatedAt = nowIso;
+      doc.sidecarDriveModifiedTime = uploaded?.modifiedTime ?? nowIso;
+      doc.unbaked = true;
+      doc.baseAnnotations = cloneAnnotations(annotationsToWrite);
+
+      if (doc.revision === targetRev) {
+        doc.state.annotations = cloneAnnotations(annotationsToWrite);
+        doc.dirty = false;
+      } else if (mergedWithRemote) {
+        const { mergeAnnotationLists } = await getPdfEngine();
+        doc.state.annotations = mergeAnnotationLists(
+          localAnnotations,
+          doc.state.annotations,
+          annotationsToWrite,
+        ).annotations;
+        doc.dirty = true;
+      } else {
+        doc.dirty = true;
+      }
+
+      remoteNewerFiles.delete(doc.id);
+      await putDraft(buildDraftRecord(doc));
+
+      if (mergedWithRemote && doc.id === activeFile) {
+        postToViewer({ type: "annotations", annotations: cloneAnnotations(doc.state.annotations) });
+        toast("Merged Drive + iPad annotations");
+      }
+      if (doc.dirty) {
+        scheduleDocAutosave(filePath);
+      }
+      return true;
+    } catch {
+      // Keep dirty locally so the next online retry or manual Save syncs it.
+      doc.dirty = true;
+      await putDraft(buildDraftRecord(doc)).catch(() => undefined);
+      return false;
+    } finally {
+      syncingNow = false;
+      emitSyncState();
+    }
+  };
+  const promise = saveQueue.then(run);
+  saveQueue = promise.catch(() => {});
+  return promise;
+}
+
+function scheduleDocAutosave(filePath, { immediate = false } = {}) {
+  if (!filePath) return;
+  const doc = openDocs.get(filePath);
+  if (!doc || !doc.dirty) return;
+  cancelDocAutosave(filePath);
+  const canDriveSidecar = doc.source === "gdrive" && Boolean(doc.driveId) && !doc.pdfBytesDirty;
+  if (immediate) {
+    void persistDocDraftLocally(doc).catch(() => undefined);
+    if (canDriveSidecar) {
+      void autosaveDriveSidecar(filePath);
+    }
+    return;
+  }
+  const entry = {
+    localTimer: setTimeout(() => {
+      const current = autosaveTimers.get(filePath);
+      if (current) current.localTimer = null;
+      const latest = openDocs.get(filePath);
+      if (latest?.dirty) {
+        void persistDocDraftLocally(latest).catch(() => undefined);
+      }
+    }, IPAD_LOCAL_AUTOSAVE_MS),
+    driveTimer: canDriveSidecar
+      ? setTimeout(() => {
+          autosaveTimers.delete(filePath);
+          void autosaveDriveSidecar(filePath);
+        }, IPAD_DRIVE_AUTOSAVE_MS)
+      : null,
+  };
+  autosaveTimers.set(filePath, entry);
+}
+
 async function resolveParentId(doc, { interactive = false } = {}) {
   if (doc.parentId) {
     return doc.parentId;
@@ -532,7 +723,7 @@ async function applyAnnotationsInPlace(
   if (sidecarDriveModifiedTime !== undefined) doc.sidecarDriveModifiedTime = sidecarDriveModifiedTime;
   if (unbaked !== undefined) doc.unbaked = Boolean(unbaked);
   remoteNewerFiles.delete(filePath);
-  await putCachedFile(buildCachedRecord(doc)).catch(() => undefined);
+  await putDraft(buildDraftRecord(doc)).catch(() => undefined);
   if (filePath === activeFile) {
     postToViewer({ type: "annotations", annotations: cloneAnnotations(doc.state.annotations) });
   }
@@ -931,10 +1122,11 @@ async function refreshActiveFileFromDrive({ interactive = true } = {}) {
         baseDoc.unbaked = true;
         baseDoc.dirty = !uploaded;
         remoteNewerFiles.delete(doc.id);
-        await putCachedFile(buildCachedRecord(baseDoc));
         if (baseDoc !== doc) {
+          await putCachedFile(buildCachedRecord(baseDoc));
           await reloadActiveFileWithDoc(doc.id, baseDoc, { toastMessage: "Merged Drive + iPad annotations" });
         } else {
+          await putDraft(buildDraftRecord(baseDoc));
           if (doc.id === activeFile) {
             postToViewer({ type: "annotations", annotations: cloneAnnotations(merged.annotations) });
           }
@@ -1296,6 +1488,8 @@ async function saveActiveFile() {
   const doc = openDocs.get(targetId);
   if (!doc) return false;
 
+  cancelDocAutosave(targetId);
+
   if (doc.source === "gdrive" && doc.driveId && doc.pdfBytesDirty) {
     return bakeActiveFileToPdf({ interactive: true });
   }
@@ -1330,7 +1524,7 @@ async function saveActiveFile() {
         };
         doc.dirty = true;
         doc.unbaked = true;
-        await putCachedFile(buildCachedRecord(doc, { sidecarUpdatedAt: nowIso }));
+        await putDraft(buildDraftRecord(doc, { sidecarUpdatedAt: nowIso }));
 
         if (!navigator.onLine) {
           toast("Saved annotations offline — will sync when online");
@@ -1392,7 +1586,11 @@ async function saveActiveFile() {
           doc.sidecarDriveModifiedTime = uploaded?.modifiedTime ?? nowIso;
           doc.baseAnnotations = cloneAnnotations(doc.state.annotations);
           remoteNewerFiles.delete(doc.id);
-          await putCachedFile(buildCachedRecord(doc));
+          if (needsViewerReload) {
+            await putCachedFile(buildCachedRecord(doc));
+          } else {
+            await putDraft(buildDraftRecord(doc));
+          }
           if (needsViewerReload && doc.id === activeFile) {
             await reloadActiveFileWithDoc(doc.id, doc, {
               toastMessage: mergedWithRemote ? "Merged & synced annotations with Drive" : "Synced annotations to Drive",
@@ -1411,12 +1609,19 @@ async function saveActiveFile() {
         }
       }
 
-      const outBytes = await doc.bakeBytes(snapshot);
-      doc.dirty = false;
-      doc.pdfBytesDirty = false;
-      doc.unbaked = false;
-      doc.baseAnnotations = cloneAnnotations(doc.state.annotations);
-      await putCachedFile(buildCachedRecord(doc, { bytes: outBytes, dirty: false, unbaked: false, pdfBytesDirty: false }));
+      if (doc.pdfBytesDirty) {
+        const outBytes = await doc.bakeBytes(snapshot);
+        doc.dirty = false;
+        doc.pdfBytesDirty = false;
+        doc.unbaked = false;
+        doc.baseAnnotations = cloneAnnotations(doc.state.annotations);
+        await putCachedFile(buildCachedRecord(doc, { bytes: outBytes, dirty: false, unbaked: false, pdfBytesDirty: false }));
+      } else {
+        doc.dirty = false;
+        doc.unbaked = false;
+        doc.baseAnnotations = cloneAnnotations(doc.state.annotations);
+        await putDraft(buildDraftRecord(doc, { dirty: false, unbaked: false, pdfBytesDirty: false }));
+      }
       toast(`Saved ${doc.name} locally`);
       return true;
     } catch (err) {
@@ -1486,16 +1691,19 @@ async function syncOfflineFiles() {
           interactive: false,
         });
         const nextScMod = uploaded?.modifiedTime ?? nowIso;
-        await putCachedFile({
-          ...item,
+        await putDraft({
+          id: item.id,
           parentId,
+          pageCount: item.pageCount ?? null,
           annotations: mergedAnnotations,
           baseAnnotations: cloneAnnotations(mergedAnnotations),
           sidecarId: uploaded?.id ?? item.sidecarId ?? null,
           sidecarUpdatedAt: nowIso,
           sidecarDriveModifiedTime: nextScMod,
           unbaked: true,
+          pdfBytesDirty: Boolean(item.pdfBytesDirty),
           dirty: false,
+          updatedAt: Date.now(),
         });
         remoteNewerFiles.delete(item.id);
         const openDoc = openDocs.get(item.id);
@@ -1575,6 +1783,7 @@ function performUndoRedo(isRedo) {
   if (!doc) return;
   const res = isRedo ? doc.redo() : doc.undo();
   if (!res) return;
+  scheduleDocAutosave(activeFile);
   if (res.needsFullReload) {
     const ws = getWorkspace(state.activeWorkspace);
     const entry = ws?.openFiles.find((f) => f.path === activeFile);
@@ -1691,6 +1900,7 @@ async function runPageCommand(command, args) {
   try {
     const res = await doc.applyPageTransform(label, snap, transform);
     if (!res) return;
+    await putCachedFile(buildCachedRecord(doc)).catch(() => undefined);
     const ws = getWorkspace(state.activeWorkspace);
     const entry = ws?.openFiles.find((f) => f.path === targetFile);
     const viewState = {
@@ -1721,8 +1931,12 @@ async function runPageCommand(command, args) {
 async function switchWorkspace(wsPath, { openPicker = true } = {}) {
   const ws = getWorkspace(wsPath);
   if (!ws) return false;
-  if (activeFile) {
+  const prevFile = activeFile;
+  if (prevFile) {
     await flushCurrentFileEdits();
+    if (openDocs.get(prevFile)?.dirty) {
+      scheduleDocAutosave(prevFile, { immediate: true });
+    }
   }
   touchWorkspace(wsPath);
   if (ws.activeFile) {
@@ -1741,8 +1955,12 @@ async function switchWorkspace(wsPath, { openPicker = true } = {}) {
 
 async function openFile(filePath, meta = {}) {
   if (activeFile === filePath) return true;
-  if (activeFile) {
+  const prevFile = activeFile;
+  if (prevFile) {
     await flushCurrentFileEdits();
+    if (openDocs.get(prevFile)?.dirty) {
+      scheduleDocAutosave(prevFile, { immediate: true });
+    }
   }
   return loadFileIntoViewer(filePath, meta);
 }
@@ -1763,9 +1981,17 @@ async function closeSpecificFile(filePath) {
   if (isActive) {
     await flushCurrentFileEdits();
   }
+  cancelDocAutosave(filePath);
   const doc = openDocs.get(filePath);
-  if (doc?.dirty && doc.source === "gdrive" && navigator.onLine) {
-    await saveActiveFile();
+  if (doc?.dirty) {
+    await persistDocDraftLocally(doc).catch(() => undefined);
+    if (doc.source === "gdrive" && navigator.onLine && gdrive.isSignedIn()) {
+      if (doc.pdfBytesDirty) {
+        await saveActiveFile();
+      } else {
+        await autosaveDriveSidecar(filePath);
+      }
+    }
   }
   openDocs.delete(filePath);
   const nextPath = state.activeWorkspace ? removeOpenFile(state.activeWorkspace, filePath) : null;
@@ -2720,6 +2946,7 @@ async function handleViewerMessage(msg) {
       const doc = openDocs.get(activeFile);
       if (!doc) return;
       doc.commit(msg.label || "Edit", msg.annotations);
+      scheduleDocAutosave(activeFile);
       break;
     }
     case "form-edit": {
@@ -2729,6 +2956,7 @@ async function handleViewerMessage(msg) {
       const snap = await requestSnapshot(false);
       if (snap?.formData) {
         doc.commit("Fill Form Field", undefined, snap.formData);
+        scheduleDocAutosave(activeFile);
       }
       break;
     }
@@ -2946,10 +3174,24 @@ function maybeCheckActiveFreshness() {
   void checkFileFreshness(activeFile, { autoReload: true, silent: true });
 }
 
+function flushDirtyDocsOnHide() {
+  for (const [id, doc] of openDocs) {
+    if (doc?.dirty) {
+      scheduleDocAutosave(id, { immediate: true });
+    }
+  }
+}
+
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
     maybeCheckActiveFreshness();
+  } else if (document.visibilityState === "hidden") {
+    flushDirtyDocsOnHide();
   }
+});
+
+window.addEventListener("pagehide", () => {
+  flushDirtyDocsOnHide();
 });
 
 window.addEventListener("focus", () => {
