@@ -2223,8 +2223,9 @@ body.pdf-studio-minimal .pdf-pencil-bar {
   display: flex;
   align-items: center;
   gap: 6px;
+  width: calc(100% - 16px);
   padding: 6px 10px;
-  margin-top: 6px;
+  margin: 0 8px 8px;
   border-radius: 8px;
   background: light-dark(rgba(0, 102, 255, 0.08), rgba(10, 132, 255, 0.18));
   border: 1px solid light-dark(rgba(0, 102, 255, 0.18), rgba(10, 132, 255, 0.32));
