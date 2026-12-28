@@ -6,7 +6,7 @@
  */
 import * as model from "./annotations.mjs";
 import { ICON, badgeHtml, config, h, iconNode, isClosed, noteSvg, pdfViewer, rgbToHex } from "./core.mjs";
-import { bbox, contains, fromFrac, inQuads, inflate, inkSvgPath, outlinePoints, polylineDistance, roundedQuad, segmentDistance, stackColumns, toFrac } from "./geometry.mjs";
+import { arrowMidpoint, bbox, contains, fromFrac, inQuads, inflate, inkSvgPath, outlinePoints, polylineDistance, quadraticDistance, roundedQuad, segmentDistance, stackColumns, toFrac } from "./geometry.mjs";
 import { richNodes } from "./richtext.mjs";
 
 /** Sticky-note icon size, in PDF points. */
@@ -165,10 +165,12 @@ function drawInk(a, viewport) {
 
 function drawLine(a, viewport) {
   const [from, to] = [toView(viewport, a.line[0], a.line[1]), toView(viewport, a.line[2], a.line[3])];
-  let d = `M${from.join(" ")} L${to.join(" ")}`;
+  const ctrl = a.curve?.length === 2 ? toView(viewport, a.curve[0], a.curve[1]) : null;
+  let d = ctrl ? `M${from.join(" ")} Q${ctrl.join(" ")} ${to.join(" ")}` : `M${from.join(" ")} L${to.join(" ")}`;
   if (a.arrow) {
     const size = Math.max(6, (a.width ?? 1) * 4);
-    const angle = Math.atan2(to[1] - from[1], to[0] - from[0]);
+    const ref = ctrl && Math.hypot(to[0] - ctrl[0], to[1] - ctrl[1]) > 1e-3 ? ctrl : from;
+    const angle = Math.atan2(to[1] - ref[1], to[0] - ref[0]);
     const barb = (turn) => [to[0] - size * Math.cos(angle + turn), to[1] - size * Math.sin(angle + turn)].join(" ");
     d += ` M${barb(Math.PI / 6)} L${to.join(" ")} L${barb(-Math.PI / 6)}`;
   }
@@ -326,7 +328,9 @@ export function hitTest(a, x, y, tolerance) {
     case "ink":
       return (a.ink ?? []).some((stroke) => polylineDistance(x, y, stroke) <= reach);
     case "line":
-      return segmentDistance(x, y, ...a.line) <= reach;
+      return a.curve?.length === 2
+        ? quadraticDistance(x, y, a.line[0], a.line[1], a.curve[0], a.curve[1], a.line[2], a.line[3]) <= reach
+        : segmentDistance(x, y, ...a.line) <= reach;
     case "square":
     case "circle":
       return a.fill ? contains(x, y, inflate(a.rect, tolerance)) : onOutline(a, x, y, reach);
@@ -553,7 +557,15 @@ function frameNodes(a, viewport, selected) {
   const mode = resizeMode(a);
   if (mode === "ends") {
     const [lx1, ly1, lx2, ly2] = a.line;
-    return [frame, handle("start", ...toFrac(viewport, lx1, ly1)), handle("end", ...toFrac(viewport, lx2, ly2))];
+    const start = handle("start", ...toFrac(viewport, lx1, ly1));
+    const end = handle("end", ...toFrac(viewport, lx2, ly2));
+    if (a.arrow || a.curve?.length === 2) {
+      const mid = handle("curve", ...toFrac(viewport, ...arrowMidpoint(a)));
+      mid.classList.add("pdf-handle-curve");
+      mid.title = "Drag to arch (double-click to toggle)";
+      return [frame, mid, start, end];
+    }
+    return [frame, start, end];
   }
   if (mode === "box") {
     frame.classList.add("movable");

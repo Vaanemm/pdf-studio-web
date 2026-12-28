@@ -6,9 +6,9 @@ import * as model from "./annotations.mjs";
 import { cardId, closeCard, hidePeek, openCard, queuePeek } from "./card.mjs";
 import { hasSelection, hideObjectBar, hideSelectionBar, markSelection, openThreadMenu, selectionMenu, showObjectBar, showSelectionBar, snapshotSelection, startNote } from "./commands.mjs";
 import { hexToRgb, hostCommand, isTextInput, nameOf, pdfViewer } from "./core.mjs";
-import { bbox, fitBox, inQuads, lineToHighlightQuad, markStrokes, moveBy, outlinePoints, polylineDistance, roundPt, smoothInkStroke, snapMarkerLine } from "./geometry.mjs";
+import { bbox, curveFromMidpoint, defaultArchControl, fitArcControl, fitBox, inQuads, lineToHighlightQuad, markStrokes, moveBy, outlinePoints, polylineDistance, quadraticExtremaPoints, roundPt, smoothInkStroke, snapMarkerLine, transformCurveForEndpoints } from "./geometry.mjs";
 import { askSignature, commitTextBox, editTextBox, insertPicture, newTextBox, pictureAt, signatureAt, storedSignature } from "./insert.mjs";
-import { canMove, hitTest, pageAt, pageNear, preview, setHovered, toPdfPoint, topmostAt } from "./layers.mjs";
+import { baseViewport, canMove, hitTest, pageAt, pageNear, preview, setHovered, toPdfPoint, topmostAt } from "./layers.mjs";
 import { activePencilTool, isPalmLockEnabled, notifyPenSeen, previousWritingTool, setLastPencilTool } from "./pencil.mjs";
 import { cancelPinchSession } from "./pinch.mjs";
 import { cancelTextSelection, createSelectionSession, finishTextSelection, updateTextSelection } from "./selection.mjs";
@@ -486,6 +486,17 @@ function onPointerMove(event) {
     }
     return;
   }
+  if (gesture.kind === "draw" && gesture.tool === "arrow") {
+    let lastPoint;
+    for (const sample of coalescedOf(event)) {
+      lastPoint = toPdfPoint(gesture.page, sample.clientX, sample.clientY);
+      appendInkPoint(gesture.points, lastPoint.x, lastPoint.y, { smooth: false });
+    }
+    if (lastPoint) {
+      model.setDraft([shapeDraft(gesture, lastPoint, event.shiftKey, { alt: event.altKey })]);
+    }
+    return;
+  }
   if (gesture.kind === "draw" && gesture.tool === "ink") {
     let lastPoint;
     const smooth = Boolean(gesture.isPen || globalThis.__PDF_STUDIO_WEB__);
@@ -586,7 +597,7 @@ function markerDraft(g, point, constrain) {
 }
 
 /** The drawing in progress as a draft annotation; each call adds `point` to a pen stroke, and `constrain` (Shift) snaps lines to 45° steps. */
-function shapeDraft(g, point, constrain, { skipAppend = false, finalSmooth = false } = {}) {
+function shapeDraft(g, point, constrain, { skipAppend = false, finalSmooth = false, alt = false } = {}) {
   const smooth = Boolean(g.isPen || globalThis.__PDF_STUDIO_WEB__);
   const fields = fieldsFor(g.tool);
   const base = { ...model.create({ ...fields, page: g.page, ...((g.tool === "ink" || g.tool === "shape") && { opacity: 1 }) }), id: "pdf-drawing-draft" };
@@ -606,16 +617,62 @@ function shapeDraft(g, point, constrain, { skipAppend = false, finalSmooth = fal
       [x, y] = [origin.x + length * Math.cos(angle), origin.y + length * Math.sin(angle)];
     }
     const line = [origin.x, origin.y, x, y].map(roundPt);
+    if (g.tool === "arrow") {
+      const styleArched = toolStyle("arrow")?.style === "arched";
+      const wantsArch = styleArched || alt;
+      if (wantsArch) {
+        const fitted = !constrain ? fitArcControl(g.points, line[0], line[1], line[2], line[3]) : null;
+        const curve = fitted ?? defaultArchControl(line[0], line[1], line[2], line[3], { viewport: baseViewport(g.page), flip: styleArched && alt });
+        if (curve) {
+          return { ...base, line, curve, rect: bbox(quadraticExtremaPoints(line[0], line[1], curve[0], curve[1], line[2], line[3])) };
+        }
+      }
+    }
     return { ...base, line, rect: bbox(line) };
   }
   return { ...base, rect: dragBox(g, point, constrain) };
 }
 
-/** The patch for a resize: one end of a line, or a box from the pinned corner (images and Shift keep the aspect ratio). */
+/** The patch for a resize: one end or midpoint curve handle of a line/arrow, or a box from the pinned corner (images and Shift keep the aspect ratio). */
 function resized(g, a, point, constrain) {
+  if (g.handle === "curve") {
+    const [x1, y1, x2, y2] = a.line;
+    const midX = (x1 + x2) / 2;
+    const midY = (y1 + y2) / 2;
+    let mx = point.x;
+    let my = point.y;
+    if (constrain) {
+      const len = Math.hypot(x2 - x1, y2 - y1);
+      if (len > 1e-4) {
+        const nx = -(y2 - y1) / len;
+        const ny = (x2 - x1) / len;
+        const h = (mx - midX) * nx + (my - midY) * ny;
+        mx = midX + h * nx;
+        my = midY + h * ny;
+      }
+    }
+    if (Math.hypot(mx - midX, my - midY) <= 5 * point.perPixel) {
+      return { curve: undefined, rect: bbox(a.line) };
+    }
+    const curve = curveFromMidpoint(a.line, mx, my);
+    return { curve, rect: bbox(quadraticExtremaPoints(x1, y1, curve[0], curve[1], x2, y2)) };
+  }
   if (g.handle === "start" || g.handle === "end") {
+    const [fx, fy] = g.handle === "start" ? [a.line[2], a.line[3]] : [a.line[0], a.line[1]];
+    let px = point.x;
+    let py = point.y;
+    if (constrain) {
+      const angle = Math.round(Math.atan2(py - fy, px - fx) / (Math.PI / 4)) * (Math.PI / 4);
+      const length = Math.hypot(px - fx, py - fy);
+      px = fx + length * Math.cos(angle);
+      py = fy + length * Math.sin(angle);
+    }
     const line = [...a.line];
-    line.splice(g.handle === "start" ? 0 : 2, 2, roundPt(point.x), roundPt(point.y));
+    line.splice(g.handle === "start" ? 0 : 2, 2, roundPt(px), roundPt(py));
+    if (a.curve?.length === 2) {
+      const curve = transformCurveForEndpoints(a.line, a.curve, line);
+      return { line, curve, rect: bbox(quadraticExtremaPoints(line[0], line[1], curve[0], curve[1], line[2], line[3])) };
+    }
     return { line, rect: bbox(line) };
   }
   const [x1, y1, x2, y2] = g.from;
@@ -654,10 +711,13 @@ function onPointerUp(event) {
   if (done.kind === "move" || done.kind === "resize") {
     preview(done.id, null);
     if (done.dragging) {
-      model.patch(done.id, done.patch, done.kind === "move" ? "Move" : "Resize");
+      const label = done.kind === "move" ? "Move" : done.handle === "curve" ? "Arch Arrow" : "Resize";
+      model.patch(done.id, done.patch, label);
       // What was dragged ends up selected, so a click elsewhere deselects it and takes its bar away.
       model.select(done.id);
       showObjectBar(done.id);
+    } else if (done.handle === "curve") {
+      handleCurveHandleClick(done);
     } else {
       handleClick(done);
     }
@@ -674,7 +734,7 @@ function onPointerUp(event) {
       }
     }
   } else if (done.kind === "draw") {
-    commitDrawing(done, point, event.shiftKey);
+    commitDrawing(done, point, event.shiftKey, event.altKey);
   } else if (done.kind === "erase") {
     clearErasePreviews(done);
     const changes = [];
@@ -723,7 +783,7 @@ function onPointerUp(event) {
   }
 }
 
-function commitDrawing(g, point, constrain) {
+function commitDrawing(g, point, constrain, alt = false) {
   if (g.holdTimer) {
     clearTimeout(g.holdTimer);
     g.holdTimer = 0;
@@ -776,6 +836,9 @@ function commitDrawing(g, point, constrain) {
       // Snap the exact release point so the stroke finishes under the pen tip without EMA lag.
       appendInkPoint(g.points, point.x, point.y, { smooth: false });
       draft = shapeDraft(g, point, constrain, { skipAppend: true, finalSmooth: true });
+    } else if (g.tool === "arrow") {
+      appendInkPoint(g.points, point.x, point.y, { smooth: false });
+      draft = shapeDraft(g, point, constrain, { alt });
     } else {
       draft = shapeDraft(g, point, constrain);
     }
@@ -877,6 +940,33 @@ function cancelGesture(event) {
   // Gesture drafts have "pdf-" ids; a draft note or comment being written stays.
   model.setDraft(model.drafts().filter((a) => !a.id.startsWith("pdf-")));
   gesture = null;
+}
+
+/** Double-clicking an arrow's curve handle toggles between straight and default-arched; single click keeps it selected. */
+function handleCurveHandleClick({ id, startX, startY }) {
+  const now = performance.now();
+  const key = `${id}:curve`;
+  const isDouble = prevClick?.id === key && now - prevClick.time < DOUBLE_CLICK_MS && Math.hypot(startX - prevClick.x, startY - prevClick.y) < DRAG_PX;
+  prevClick = isDouble ? null : { id: key, time: now, x: startX, y: startY };
+  const a = model.find(id);
+  if (!a || a.kind !== "line") {
+    return;
+  }
+  model.select(id);
+  if (isDouble && canEdit()) {
+    if (a.curve?.length === 2) {
+      model.patch(id, { curve: undefined, rect: bbox(a.line) }, "Straighten Arrow");
+    } else {
+      const curve = defaultArchControl(...a.line, { viewport: baseViewport(a.page) });
+      if (curve) {
+        model.patch(
+          id,
+          { curve, rect: bbox(quadraticExtremaPoints(a.line[0], a.line[1], curve[0], curve[1], a.line[2], a.line[3])) },
+          "Arch Arrow",
+        );
+      }
+    }
+  }
 }
 
 /** Clicks pair into double clicks here, not via `dblclick`: the first click often redraws the page and the browser then never sends one. */

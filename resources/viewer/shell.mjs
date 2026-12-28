@@ -91,6 +91,7 @@ function setEmptyState(show, workspace) {
     ["Cmd+B", "Toggle pages sidebar"],
     ["Cmd+L", "Toggle toolbar"],
     ["M / P / O / E", "Highlight / Pen / Smart shapes / Eraser"],
+    ["A / Shift+A", "Arrow / Arched arrow"],
     ["T / I / Shift+I", "Text box / Image (clipboard) / Pick image"],
     ["Cmd+V", "Paste image from clipboard"],
     ["S / H", "Select / Hand (pan)"],

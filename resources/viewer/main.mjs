@@ -17,7 +17,7 @@ import { setupPinchZoom } from "./pinch.mjs";
 import { setupPointer } from "./pointer.mjs";
 import { clearThumbnailSelection, deleteSelectedThumbnails, hasThumbnailSelection, selectAllThumbnails, setupThumbnails } from "./thumbnails.mjs";
 import { setupToolbar } from "./toolbar.mjs";
-import { TEXT_MARKS, activeTool, backToSelect, chooseTool, documentTextStyle, lastHighlightHeightOf, onFreetextStyleChange, onToolChange, setDocumentMarkerHeight, setDocumentTextStyle } from "./tools.mjs";
+import { TEXT_MARKS, activeTool, backToSelect, chooseTool, documentTextStyle, lastHighlightHeightOf, onFreetextStyleChange, onToolChange, setDocumentMarkerHeight, setDocumentTextStyle, setToolStyle, toolStyle } from "./tools.mjs";
 import { closeMenu, menuOpen, setupTooltips } from "./ui.mjs";
 
 // --- pdf.js set-up ---------------------------------------------------------------
@@ -695,6 +695,7 @@ const TOOL_SHORTCUTS = {
   m: "highlight",
   p: "ink",
   o: "shape",
+  a: "arrow",
   t: "freetext",
   e: "eraser",
   i: "image",
@@ -704,6 +705,11 @@ function activateTool(tool, mode) {
   if (tool !== "select" && tool !== "hand" && (!pdfViewer()?.pdfDocument || model.readOnlyReason())) {
     toHost({ type: "active-tool", tool: activeTool() });
     return;
+  }
+  if (tool === "arrow" && (mode === "straight" || mode === "arched")) {
+    if (toolStyle("arrow")?.style !== mode) {
+      setToolStyle("arrow", { style: mode });
+    }
   }
   if (tool === "image" && mode === "file") {
     pickPicture().then((ok) => {
@@ -880,17 +886,23 @@ function routeKey(event) {
     activateTool("image", "file");
     return;
   }
+  // Shift+A picks the arched arrow tool.
+  if (!event.ctrlKey && !event.metaKey && !event.altKey && event.shiftKey && key === "a") {
+    swallow(event);
+    activateTool("arrow", "arched");
+    return;
+  }
   // Shift+M picks the straight-line freehand highlighter (ignores PDF text layer).
   if (!event.ctrlKey && !event.metaKey && !event.altKey && event.shiftKey && key === "m") {
     swallow(event);
     activateTool("marker");
     return;
   }
-  // S, H, M, P, O, T, E and I pick Select, Hand, Highlight, Pen, Smart shapes, Text box, Eraser and Image. pdf.js has S/H, but only for its own cursor tools, so with
+  // S, H, M, P, O, A, T, E and I pick Select, Hand, Highlight, Pen, Smart shapes, Arrow, Text box, Eraser and Image. pdf.js has S/H, but only for its own cursor tools, so with
   // another tool (say, Highlight) on, its S changed nothing.
   if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && key in TOOL_SHORTCUTS) {
     swallow(event);
-    activateTool(TOOL_SHORTCUTS[key]);
+    activateTool(TOOL_SHORTCUTS[key], key === "a" ? "straight" : undefined);
     return;
   }
   // Escape closes one thing, innermost first.

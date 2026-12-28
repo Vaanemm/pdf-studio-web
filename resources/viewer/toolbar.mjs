@@ -5,9 +5,9 @@
 import * as model from "./annotations.mjs";
 import { markSelection, snapshotSelection } from "./commands.mjs";
 import { ICON, h, hexToRgb, iconNode, pdfApp, recentColors, rememberColor, rgbToHex } from "./core.mjs";
-import { bbox, markStrokes } from "./geometry.mjs";
+import { bbox, defaultArchControl, markStrokes, quadraticExtremaPoints } from "./geometry.mjs";
 import { askSignature, commitTextBox, isTyping, pickPicture, storedSignature } from "./insert.mjs";
-import { LINE_HEIGHT, fontStack, preview, verticalColumns } from "./layers.mjs";
+import { LINE_HEIGHT, baseViewport, fontStack, preview, verticalColumns } from "./layers.mjs";
 import { setupSidebar, toggleSidebar } from "./sidebar.mjs";
 import { FONT_FAMILIES, FONT_SIZES, MARKER_HEIGHTS, MARK_STYLES, MARK_WIDTHS, STROKE_WIDTHS, TEXT_MARKS, TOOL_GROUPS, activeTool, chooseTool, isSticky, lastInGroup, lastStyledTool, onToolChange, paletteFor, setSticky, setToolStyle, toolStyle } from "./tools.mjs";
 import { closeMenu, openPopover } from "./ui.mjs";
@@ -288,7 +288,7 @@ function collapseToFit(collapsible) {
 const HAS_WIDTH = new Set(["ink", "shape", "line", "arrow", "square", "circle", "signature", "check", "cross", "underline", "strikeout", "squiggly", "marker"]);
 const HAS_OPACITY = new Set(["ink", "shape", "highlight", "marker", "underline", "strikeout", "squiggly", "image", "square", "circle", "line", "arrow", "freetext"]);
 const HAS_FILL = new Set(["square", "circle"]);
-const STYLE_NAMES = { swoosh: "Hand-drawn", classic: "Classic", boxed: "In a box", solid: "Solid", ring: "Ring" };
+const STYLE_NAMES = { swoosh: "Hand-drawn", classic: "Classic", boxed: "In a box", solid: "Solid", ring: "Ring", straight: "Straight", arched: "Arched" };
 
 /** The style panel for `{ tool }` or `{ id }`; it rebuilds itself after every change. */
 export function stylePanel(target) {
@@ -346,8 +346,8 @@ function styleSource(target) {
     align: annotation.align,
     vertical: annotation.vertical,
     fill: name === "dot" ? undefined : annotation.fill,
-    // A dot's style shows in its fill; a placed check or cross keeps no record of its style.
-    markStyle: name === "dot" ? (annotation.fill ? "solid" : "ring") : undefined,
+    // A dot's style shows in its fill; an arrow's shows in its curve; a placed check or cross keeps no record of its style.
+    markStyle: name === "dot" ? (annotation.fill ? "solid" : "ring") : name === "arrow" ? (annotation.curve?.length === 2 ? "arched" : "straight") : undefined,
     // Shown on the page while a slider is dragged, saved when it is let go.
     preview: (change) => preview(annotation.id, change),
     set: (change) => {
@@ -372,6 +372,22 @@ function annotationChange(annotation, name, { style, ...change }) {
     const tall = { ...annotation, rect: [x1, y2 - (x2 - x1), x2, y2] };
     const columns = Math.max(1, verticalColumns(tall).length);
     return { ...change, rect: [x1, y2 - (x2 - x1), x1 + columns * (annotation.font?.size ?? 12) * LINE_HEIGHT + 4, y2] };
+  }
+  if (style && name === "arrow") {
+    if (style === "arched") {
+      if (annotation.curve?.length === 2) {
+        return change;
+      }
+      const curve = defaultArchControl(...annotation.line, { viewport: baseViewport(annotation.page) });
+      return {
+        ...change,
+        ...(curve && {
+          curve,
+          rect: bbox(quadraticExtremaPoints(annotation.line[0], annotation.line[1], curve[0], curve[1], annotation.line[2], annotation.line[3])),
+        }),
+      };
+    }
+    return { ...change, curve: undefined, rect: bbox(annotation.line) };
   }
   if (style && name === "dot") {
     return { ...change, fill: style === "solid" ? annotation.color : undefined };
@@ -443,6 +459,11 @@ function widthSection({ name, width }, apply) {
 
 /** A check, cross or dot drawn as an icon from the same strokes the tool places (SVG y runs down). */
 function markIcon(name, style) {
+  if (name === "arrow") {
+    return style === "arched"
+      ? `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 12.5 Q5 3.5 13.5 4.5 M9.3 2.5 L13.5 4.5 L10.3 7.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+      : `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 13.5 L13.5 2.5 M7.5 2.5 H13.5 V8.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  }
   if (name === "dot") {
     return `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="${style === "ring" ? 4.5 : 4}" fill="${style === "ring" ? "none" : "currentColor"}" stroke="currentColor" stroke-width="1.6"/></svg>`;
   }

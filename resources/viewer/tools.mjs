@@ -41,7 +41,7 @@ const STYLE_DEFAULTS = {
   ink: { color: RED, width: 2, opacity: 1 },
   shape: { color: RED, width: 2, opacity: 1 },
   line: { color: RED, width: 2 },
-  arrow: { color: RED, width: 2 },
+  arrow: { color: RED, width: 2, style: "straight" },
   square: { color: RED, width: 2 },
   circle: { color: RED, width: 2 },
   signature: { color: "#000000", width: 2 },

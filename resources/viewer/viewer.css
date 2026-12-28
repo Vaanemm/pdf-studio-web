@@ -323,6 +323,21 @@ button.pdf-status-pill:hover {
   cursor: crosshair;
 }
 
+.pdf-handle.pdf-handle-curve {
+  width: 10px;
+  height: 10px;
+  margin: -6px 0 0 -6px;
+  border: 1.5px solid #fff;
+  border-radius: 50%;
+  background: var(--pdf-status-completed, #30d158);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+  cursor: grab;
+}
+
+.pdf-handle.pdf-handle-curve:active {
+  cursor: grabbing;
+}
+
 #viewerContainer.pdf-over-annotation .textLayer :is(span, br) {
   cursor: pointer;
 }

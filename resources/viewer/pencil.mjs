@@ -82,7 +82,7 @@ function isTouchDevice() {
 
 function currentColorTarget() {
   const active = activeTool();
-  if (active === "ink" || active === "shape" || active === "highlight" || active === "marker") {
+  if (active === "ink" || active === "shape" || active === "arrow" || active === "highlight" || active === "marker") {
     return active;
   }
   if (lastPencilTool === "ink" || lastPencilTool === "shape" || lastPencilTool === "highlight" || lastPencilTool === "marker") {
@@ -93,7 +93,7 @@ function currentColorTarget() {
 
 function currentWidthTarget() {
   const active = activeTool();
-  if (active === "ink" || active === "shape") {
+  if (active === "ink" || active === "shape" || active === "arrow") {
     return active;
   }
   if (lastPencilTool === "shape") {

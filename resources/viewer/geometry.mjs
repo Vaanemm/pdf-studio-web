@@ -31,7 +31,12 @@ export function outlinePoints(a) {
   if (a.ink?.length) {
     return a.ink.flat();
   }
-  return a.line ?? a.rect;
+  if (a.line) {
+    return a.curve?.length === 2
+      ? quadraticExtremaPoints(a.line[0], a.line[1], a.curve[0], a.curve[1], a.line[2], a.line[3])
+      : a.line;
+  }
+  return a.rect;
 }
 
 /** Combine a text selection's client rects into one box per run of text on a line; slivers are dropped. */
@@ -114,10 +119,17 @@ export function mapPoints(a, transform) {
     const ink = a.ink.map(mapFlat);
     return { ink, rect: bbox(ink.flat()) };
   }
-  if (a.line || a.quads) {
-    const key = a.line ? "line" : "quads";
-    const points = mapFlat(a[key]);
-    return { [key]: points, rect: bbox(points) };
+  if (a.line) {
+    const points = mapFlat(a.line);
+    if (a.curve?.length === 2) {
+      const curve = mapFlat(a.curve);
+      return { line: points, curve, rect: bbox(quadraticExtremaPoints(points[0], points[1], curve[0], curve[1], points[2], points[3])) };
+    }
+    return { line: points, rect: bbox(points) };
+  }
+  if (a.quads) {
+    const points = mapFlat(a.quads);
+    return { quads: points, rect: bbox(points) };
   }
   return { rect: bbox(mapFlat(a.rect)) };
 }
@@ -196,7 +208,169 @@ const MARK_SHAPES = {
     boxed: () => [roundedSquare(), ...MARK_SHAPES.cross.classic().map((stroke) => scaled(stroke, 0.5))],
   },
 };
-export const MARK_STYLES = { check: Object.keys(MARK_SHAPES.check), cross: Object.keys(MARK_SHAPES.cross), dot: ["solid", "ring"] };
+export const MARK_STYLES = {
+  check: Object.keys(MARK_SHAPES.check),
+  cross: Object.keys(MARK_SHAPES.cross),
+  dot: ["solid", "ring"],
+  arrow: ["straight", "arched"],
+};
+
+// --- Quadratic Bézier helpers (arched arrows) ----------------------------------------
+
+/** Flat list of endpoints plus any X/Y extrema along a quadratic Bézier, for a tight bounding box. */
+export function quadraticExtremaPoints(x1, y1, cx, cy, x2, y2) {
+  const pts = [x1, y1, x2, y2];
+  const pushAt = (t) => {
+    const u = 1 - t;
+    pts.push(u * u * x1 + 2 * u * t * cx + t * t * x2, u * u * y1 + 2 * u * t * cy + t * t * y2);
+  };
+  const dx = x1 - 2 * cx + x2;
+  if (Math.abs(dx) > 1e-6) {
+    const tx = (x1 - cx) / dx;
+    if (tx > 0 && tx < 1) {
+      pushAt(tx);
+    }
+  }
+  const dy = y1 - 2 * cy + y2;
+  if (Math.abs(dy) > 1e-6) {
+    const ty = (y1 - cy) / dy;
+    if (ty > 0 && ty < 1) {
+      pushAt(ty);
+    }
+  }
+  return pts;
+}
+
+/** Point on an arrow's shaft at parameter t = 0.5 (used for the curve drag handle). */
+export function arrowMidpoint(a) {
+  const [x1, y1, x2, y2] = a.line;
+  if (a.curve?.length === 2) {
+    return [0.25 * x1 + 0.5 * a.curve[0] + 0.25 * x2, 0.25 * y1 + 0.5 * a.curve[1] + 0.25 * y2];
+  }
+  return [(x1 + x2) / 2, (y1 + y2) / 2];
+}
+
+/** Quadratic Bézier control point that makes the curve pass through (mx, my) at t = 0.5. */
+export function curveFromMidpoint(line, mx, my) {
+  return [roundPt(2 * mx - 0.5 * (line[0] + line[2])), roundPt(2 * my - 0.5 * (line[1] + line[3]))];
+}
+
+/** Approximate shortest distance from point P to a quadratic Bézier curve. */
+export function quadraticDistance(px, py, x1, y1, cx, cy, x2, y2, steps = 24) {
+  let nearest = Infinity;
+  let ax = x1;
+  let ay = y1;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const u = 1 - t;
+    const bx = u * u * x1 + 2 * u * t * cx + t * t * x2;
+    const by = u * u * y1 + 2 * u * t * cy + t * t * y2;
+    nearest = Math.min(nearest, segmentDistance(px, py, ax, ay, bx, by));
+    ax = bx;
+    ay = by;
+  }
+  return nearest;
+}
+
+/** Default arch control point that bows visually UP (or RIGHT for near-vertical arrows). */
+export function defaultArchControl(x1, y1, x2, y2, { viewport, flip = false, ratio = 0.22 } = {}) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 3) {
+    return null;
+  }
+  const n1 = [-dy / len, dx / len];
+  const n2 = [dy / len, -dx / len];
+  let vx;
+  let vy;
+  if (viewport) {
+    const mx = (x1 + x2) / 2;
+    const my = (y1 + y2) / 2;
+    const vm = viewport.convertToViewportPoint(mx, my);
+    const vn = viewport.convertToViewportPoint(mx + n1[0], my + n1[1]);
+    vx = vn[0] - vm[0];
+    vy = vn[1] - vm[1];
+  } else {
+    vx = n1[0];
+    vy = -n1[1];
+  }
+  let n = Math.abs(vy) >= 0.05 ? (vy < 0 ? n1 : n2) : (vx >= 0 ? n1 : n2);
+  if (flip) {
+    n = [-n[0], -n[1]];
+  }
+  const h = ratio * len;
+  return [roundPt((x1 + x2) / 2 + n[0] * 2 * h), roundPt((y1 + y2) / 2 + n[1] * 2 * h)];
+}
+
+/** Fit a quadratic Bézier control point to a dragged pointer path with fixed endpoints; null if nearly straight. */
+export function fitArcControl(flatPoints, x1, y1, x2, y2) {
+  const L = Math.hypot(x2 - x1, y2 - y1);
+  if (L < 8 || !flatPoints || flatPoints.length < 6) {
+    return null;
+  }
+  const pts = [];
+  const cum = [0];
+  let maxDev = 0;
+  for (let i = 0; i + 1 < flatPoints.length; i += 2) {
+    const x = flatPoints[i];
+    const y = flatPoints[i + 1];
+    if (pts.length) {
+      const prev = pts.at(-1);
+      cum.push(cum.at(-1) + Math.hypot(x - prev[0], y - prev[1]));
+    }
+    pts.push([x, y]);
+    maxDev = Math.max(maxDev, segmentDistance(x, y, x1, y1, x2, y2));
+  }
+  const S = cum.at(-1);
+  if (S < 1e-3 || maxDev < Math.max(8, 0.07 * L)) {
+    return null;
+  }
+  let sumW2 = 0;
+  let sumWRx = 0;
+  let sumWRy = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const t = cum[i] / S;
+    const u = 1 - t;
+    const w = 2 * u * t;
+    const rx = pts[i][0] - u * u * x1 - t * t * x2;
+    const ry = pts[i][1] - u * u * y1 - t * t * y2;
+    sumW2 += w * w;
+    sumWRx += w * rx;
+    sumWRy += w * ry;
+  }
+  if (sumW2 < 1e-4) {
+    return null;
+  }
+  let cx = sumWRx / sumW2;
+  let cy = sumWRy / sumW2;
+  const mx = (x1 + x2) / 2;
+  const my = (y1 + y2) / 2;
+  const off = Math.hypot(cx - mx, cy - my);
+  const maxOff = 2.0 * L;
+  if (off > maxOff) {
+    cx = mx + ((cx - mx) / off) * maxOff;
+    cy = my + ((cy - my) / off) * maxOff;
+  }
+  return [roundPt(cx), roundPt(cy)];
+}
+
+/** Similarity-transform a curve control point when an arrow's endpoints move, preserving arch ratio & orientation. */
+export function transformCurveForEndpoints(oldLine, oldCurve, newLine) {
+  const ux = oldLine[2] - oldLine[0];
+  const uy = oldLine[3] - oldLine[1];
+  const lenSq = ux * ux + uy * uy;
+  if (lenSq < 1e-4) {
+    return oldCurve;
+  }
+  const dx = oldCurve[0] - oldLine[0];
+  const dy = oldCurve[1] - oldLine[1];
+  const alpha = (dx * ux + dy * uy) / lenSq;
+  const beta = (-dx * uy + dy * ux) / lenSq;
+  const vx = newLine[2] - newLine[0];
+  const vy = newLine[3] - newLine[1];
+  return [roundPt(newLine[0] + alpha * vx - beta * vy), roundPt(newLine[1] + alpha * vy + beta * vx)];
+}
 
 /** The pen strokes of a check or cross in `style`, centred on (x, y) with half-size `r`, as flat `[x, y, ...]` lists. */
 export function markStrokes(name, style, x, y, r) {
