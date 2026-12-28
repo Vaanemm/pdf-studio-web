@@ -186,6 +186,10 @@ function start() {
   });
   wireDocumentEvents();
   const bus = PDFViewerApplication.eventBus;
+  // Disable pdf.js's built-in hidden file input so Cmd+O / openfile always routes through the host.
+  PDFViewerApplication._openFileInput?.remove();
+  PDFViewerApplication._openFileInput = null;
+  bus.on("openfile", () => window.dispatchEvent(new CustomEvent("ps:open-file-dialog")));
   // pdf.js's ViewsManager.close() hides #viewsManager immediately (`hidden = true`), so its
   // `transitionend` never fires and pdf.js never dispatches "resize" on close. Wait for
   // #viewerContainer's own inset transition to finish and dispatch "resize" so Page Fit /
@@ -824,6 +828,16 @@ function routeKey(event) {
   if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.code === "KeyP") {
     swallow(event);
     window.dispatchEvent(new CustomEvent("ps:open-file-picker"));
+    return;
+  }
+  if (withModifier && !event.shiftKey && key === "o") {
+    swallow(event);
+    window.dispatchEvent(new CustomEvent("ps:open-file-dialog"));
+    return;
+  }
+  if (withModifier && event.shiftKey && key === "o") {
+    swallow(event);
+    window.dispatchEvent(new CustomEvent("ps:open-workspace-dialog"));
     return;
   }
   if (withModifier && key === "p") {

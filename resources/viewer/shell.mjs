@@ -574,6 +574,8 @@ function showPalette({ placeholder, loadItems, footerHints }) {
   let allItems = [];
   let visibleItems = [];
   let selectedIdx = 0;
+  let lastPointerX = null;
+  let lastPointerY = null;
 
   function render() {
     const query = input.value.trim();
@@ -646,9 +648,14 @@ function showPalette({ placeholder, loadItems, footerHints }) {
         btn.appendChild(meta);
       }
 
-      btn.addEventListener("mouseenter", () => {
-        selectedIdx = idx;
-        updateActiveHighlight();
+      btn.addEventListener("mousemove", (event) => {
+        if (lastPointerX === event.clientX && lastPointerY === event.clientY) return;
+        lastPointerX = event.clientX;
+        lastPointerY = event.clientY;
+        if (selectedIdx !== idx) {
+          selectedIdx = idx;
+          updateActiveHighlight();
+        }
       });
       btn.addEventListener("click", () => {
         const chosen = visibleItems[idx];
@@ -856,6 +863,12 @@ async function openFilePicker() {
   });
 }
 
+function closeOverlays() {
+  closePalette();
+  closeNewPdfDialog();
+  closeTabSwitcher();
+}
+
 // --- Listen to main process shell events ---
 bridge?.on("shell-action", ({ action, payload }) => {
   switch (action) {
@@ -868,6 +881,9 @@ bridge?.on("shell-action", ({ action, payload }) => {
     case "open-new-pdf-dialog":
       openNewPdfDialog();
       break;
+    case "close-overlays":
+      closeOverlays();
+      break;
     case "toast":
       if (payload?.message) showToast(payload.message, payload.kind);
       break;
@@ -876,6 +892,7 @@ bridge?.on("shell-action", ({ action, payload }) => {
       window.dispatchEvent(new CustomEvent("ps:layout-changed"));
       break;
     case "empty-state":
+      if (!payload?.show) closeOverlays();
       setEmptyState(Boolean(payload?.show), payload?.workspace);
       break;
   }
@@ -884,6 +901,14 @@ bridge?.on("shell-action", ({ action, payload }) => {
 window.addEventListener("ps:open-file-picker", () => openFilePicker());
 window.addEventListener("ps:open-workspace-picker", () => openWorkspacePicker());
 window.addEventListener("ps:open-new-pdf", () => openNewPdfDialog());
+window.addEventListener("ps:open-file-dialog", () => {
+  closeOverlays();
+  bridge?.invoke("shell:open-file-dialog");
+});
+window.addEventListener("ps:open-workspace-dialog", () => {
+  closeOverlays();
+  bridge?.invoke("shell:open-workspace-dialog");
+});
 window.addEventListener("ps:toast", (event) => {
   if (event.detail?.message) showToast(event.detail.message, event.detail.kind);
 });
@@ -1116,7 +1141,46 @@ window.addEventListener(
         event.preventDefault();
         event.stopImmediatePropagation();
         closePalette();
+        return;
       }
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "o") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        closeOverlays();
+        bridge?.invoke("shell:open-file-dialog");
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === "o") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        closeOverlays();
+        bridge?.invoke("shell:open-workspace-dialog");
+        return;
+      }
+      if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.code === "KeyN") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        openNewPdfDialog();
+        return;
+      }
+      return;
+    }
+
+    // Cmd+O / Ctrl+O -> Open PDF via host dialog
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "o") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeOverlays();
+      bridge?.invoke("shell:open-file-dialog");
+      return;
+    }
+
+    // Cmd+Shift+O / Ctrl+Shift+O -> Open workspace folder via host dialog
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === "o") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeOverlays();
+      bridge?.invoke("shell:open-workspace-dialog");
       return;
     }
 

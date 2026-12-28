@@ -120,6 +120,15 @@ body.pdf-studio-minimal .ps-drag-strip {
   background: rgba(0, 0, 0, 0.36);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
+  -webkit-app-region: no-drag;
+}
+
+body:has(.ps-palette-backdrop) .ps-empty-screen,
+body:has(.ps-palette-backdrop) .ps-drag-strip,
+body:has(.ps-palette-backdrop) #toolbarContainer,
+body:has(.ps-tab-switcher) .ps-drag-strip,
+body:has(.ps-tab-switcher) #toolbarContainer {
+  -webkit-app-region: no-drag;
 }
 
 .ps-palette {
@@ -134,6 +143,7 @@ body.pdf-studio-minimal .ps-drag-strip {
   color: light-dark(#1a1a1d, #f2f2f7);
   border: 1px solid light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.12));
   box-shadow: 0 22px 60px rgba(0, 0, 0, 0.42);
+  -webkit-app-region: no-drag;
 }
 
 .ps-palette-header {
@@ -186,8 +196,7 @@ body.pdf-studio-minimal .ps-drag-strip {
   box-sizing: border-box;
 }
 
-.ps-item.active,
-.ps-item:hover {
+.ps-item.active {
   background: light-dark(rgba(0, 102, 255, 0.12), rgba(100, 160, 255, 0.22));
 }
 
@@ -332,6 +341,7 @@ body.pdf-studio-minimal .ps-drag-strip {
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
+  -webkit-app-region: no-drag;
 }
 
 .ps-tab-row {
@@ -443,6 +453,7 @@ body.pdf-studio-minimal .ps-drag-strip {
   color: light-dark(#1a1a1d, #f2f2f7);
   border: 1px solid light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.14));
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  -webkit-app-region: no-drag;
 }
 
 .ps-newpdf-header {
