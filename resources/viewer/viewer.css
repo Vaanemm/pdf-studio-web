@@ -71,6 +71,11 @@ body {
   background: rgb(0 95 255 / 0.35);
 }
 
+/* Hide pdf.js's green sidebar notification dot (outline/attachments/layers indicator). */
+.pdfSidebarNotification::after {
+  display: none;
+}
+
 /* --- Overlays on each page ------------------------------------------------------- */
 
 .pdfViewer .page > :is(.pdf-markup-layer, .pdf-draw-layer) {
