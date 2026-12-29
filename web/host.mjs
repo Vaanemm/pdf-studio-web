@@ -454,9 +454,13 @@ let syncingNow = false;
 let bakingNow = false;
 const IPAD_LOCAL_AUTOSAVE_MS = 600;
 const IPAD_DRIVE_AUTOSAVE_MS = 3500;
+const IPAD_FRESHNESS_POLL_MS = 15_000;
+const IPAD_FRESHNESS_MIN_GAP_MS = 8_000;
 const autosaveTimers = new Map();
 let lastFreshnessCheckAt = 0;
 let freshnessCheckInFlight = false;
+let activePointerCount = 0;
+let pendingFreshnessAfterPointer = false;
 
 function emitShellAction(action, payload) {
   if (action === "empty-state" || action === "toolbar-hidden") {
@@ -914,7 +918,7 @@ async function downloadAndCacheDriveDoc(filePath, baseMeta = {}, { interactive =
       ) {
         annotations = sc.annotations;
         sidecarUpdatedAt = sc.updatedAt ?? sidecarMeta.modifiedTime ?? null;
-        unbaked = true;
+        unbaked = sc.unbaked !== false;
       } else if (sc?.updatedAt) {
         sidecarUpdatedAt = sc.updatedAt;
       }
@@ -947,12 +951,20 @@ async function downloadAndCacheDriveDoc(filePath, baseMeta = {}, { interactive =
 }
 
 async function checkFileFreshness(filePath, { autoReload = true, silent = true } = {}) {
-  if (!filePath?.startsWith("gdrive:") || !navigator.onLine || !gdrive.getClientId() || !gdrive.isSignedIn() || freshnessCheckInFlight) {
-    return;
+  if (
+    !filePath?.startsWith("gdrive:") ||
+    !navigator.onLine ||
+    !gdrive.getClientId() ||
+    !gdrive.isSignedIn() ||
+    freshnessCheckInFlight ||
+    syncingNow ||
+    bakingNow
+  ) {
+    return false;
   }
   const doc = openDocs.get(filePath);
   if (!doc || doc.source !== "gdrive" || !doc.driveId) {
-    return;
+    return false;
   }
   freshnessCheckInFlight = true;
   lastFreshnessCheckAt = Date.now();
@@ -966,19 +978,19 @@ async function checkFileFreshness(filePath, { autoReload = true, silent = true }
     const pdfNewer = Boolean(meta?.modifiedTime && isRemoteNewer(meta.modifiedTime, doc.modifiedTime));
     const sidecarNewer = isSidecarNewer(sidecarMeta, doc.sidecarDriveModifiedTime);
 
-    if (sidecarNewer && sidecarMeta?.id) {
+    if (sidecarNewer && sidecarMeta?.id && !pdfNewer) {
       const sc = await gdrive.downloadSidecar(sidecarMeta.id, { interactive: false }).catch(() => null);
       const pagesMatch = !sc?.pageCount || !doc.pageCount || sc.pageCount === doc.pageCount;
-      const sidecarCoversPdf = !pdfNewer || (sc?.updatedAt && !isRemoteNewer(meta?.modifiedTime, sc.updatedAt));
-      if (sc && Array.isArray(sc.annotations) && pagesMatch && sidecarCoversPdf) {
-        if (autoReload && !doc.dirty && filePath === activeFile) {
+      if (sc && Array.isArray(sc.annotations) && pagesMatch) {
+        if (autoReload && !doc.dirty && filePath === activeFile && activePointerCount === 0) {
           await applyAnnotationsInPlace(filePath, doc, sc.annotations, {
             sidecarId: sidecarMeta.id,
             sidecarUpdatedAt: sc.updatedAt ?? sidecarMeta.modifiedTime ?? null,
             sidecarDriveModifiedTime: sidecarMeta.modifiedTime ?? null,
-            unbaked: true,
+            unbaked: sc.unbaked !== false,
             toastMessage: "Updated annotations from Drive",
           });
+          return true;
         } else {
           remoteNewerFiles.set(filePath, sidecarMeta.modifiedTime);
           emitSyncState();
@@ -989,18 +1001,24 @@ async function checkFileFreshness(filePath, { autoReload = true, silent = true }
                 : "Newer annotations on Google Drive — tap Refresh to load",
             );
           }
+          return false;
         }
-        return;
       }
     }
 
     if (pdfNewer) {
-      if (autoReload && !doc.dirty && filePath === activeFile) {
+      if (autoReload && !doc.dirty && filePath === activeFile && activePointerCount === 0) {
         syncingNow = true;
         emitSyncState();
         try {
           const freshDoc = await downloadAndCacheDriveDoc(filePath, doc, { interactive: false, prefetchedMeta: meta });
+          if (openDocs.get(filePath) !== doc || doc.dirty || filePath !== activeFile) {
+            remoteNewerFiles.set(filePath, meta.modifiedTime);
+            emitSyncState();
+            return false;
+          }
           await reloadActiveFileWithDoc(filePath, freshDoc, { toastMessage: "Updated from Google Drive" });
+          return true;
         } finally {
           syncingNow = false;
           emitSyncState();
@@ -1011,6 +1029,7 @@ async function checkFileFreshness(filePath, { autoReload = true, silent = true }
         if (!silent || doc.dirty) {
           toast("Newer version on Google Drive — tap Refresh to load");
         }
+        return false;
       }
     } else if (meta?.modifiedTime) {
       if (!doc.modifiedTime) {
@@ -1020,8 +1039,10 @@ async function checkFileFreshness(filePath, { autoReload = true, silent = true }
       remoteNewerFiles.delete(filePath);
       emitSyncState();
     }
+    return false;
   } catch {
     // Ignore transient offline/auth failures during background freshness check.
+    return false;
   } finally {
     freshnessCheckInFlight = false;
   }
@@ -1984,7 +2005,12 @@ async function switchWorkspace(wsPath, { openPicker = true } = {}) {
 }
 
 async function openFile(filePath, meta = {}) {
-  if (activeFile === filePath && activeFileLoaded) return true;
+  if (activeFile === filePath && activeFileLoaded) {
+    if (filePath.startsWith("gdrive:") && navigator.onLine && gdrive.isSignedIn()) {
+      void checkFileFreshness(filePath, { autoReload: true, silent: false });
+    }
+    return true;
+  }
   const prevFile = activeFile;
   if (prevFile) {
     await flushCurrentFileEdits();
@@ -2773,6 +2799,7 @@ function openIpadHubModal() {
           btn.textContent = "Connecting…";
           await gdrive.signIn({ interactive: true });
           needsSignIn = false;
+          void syncOfflineFiles();
           void refreshContents();
         } catch (err) {
           btn.disabled = false;
@@ -3018,6 +3045,16 @@ function openIpadHubModal() {
           loading = false;
           renderOfflineBar();
           renderContents();
+          if (activeFile && activeFile.startsWith("gdrive:")) {
+            void checkFileFreshness(activeFile, { autoReload: true, silent: true }).then(async (updated) => {
+              if (!updated || !backdrop.isConnected || ticket !== loadTicket) return;
+              const refreshed = await listCachedFileMeta();
+              if (!backdrop.isConnected || ticket !== loadTicket) return;
+              cachedMap = new Map(refreshed.map((item) => [item.id, item]));
+              renderOfflineBar();
+              renderContents();
+            });
+          }
           return;
         } catch (err) {
           if (ticket !== loadTicket) return;
@@ -3337,15 +3374,50 @@ globalThis.pdfStudio = {
   },
 };
 
-function maybeCheckActiveFreshness() {
-  if (!activeFile || !activeFile.startsWith("gdrive:") || !navigator.onLine || !gdrive.isSignedIn()) {
+function maybeCheckActiveFreshness({ force = false } = {}) {
+  if (
+    !activeFile ||
+    !activeFile.startsWith("gdrive:") ||
+    !navigator.onLine ||
+    !gdrive.isSignedIn() ||
+    syncingNow ||
+    bakingNow ||
+    freshnessCheckInFlight
+  ) {
     return;
   }
-  if (Date.now() - lastFreshnessCheckAt < 10_000) {
+  if (activePointerCount > 0) {
+    pendingFreshnessAfterPointer = true;
+    return;
+  }
+  if (!force && Date.now() - lastFreshnessCheckAt < IPAD_FRESHNESS_MIN_GAP_MS) {
     return;
   }
   void checkFileFreshness(activeFile, { autoReload: true, silent: true });
 }
+
+window.addEventListener(
+  "pointerdown",
+  () => {
+    activePointerCount += 1;
+  },
+  { capture: true, passive: true },
+);
+const onPointerEnd = () => {
+  activePointerCount = Math.max(0, activePointerCount - 1);
+  if (activePointerCount === 0 && pendingFreshnessAfterPointer) {
+    pendingFreshnessAfterPointer = false;
+    maybeCheckActiveFreshness();
+  }
+};
+window.addEventListener("pointerup", onPointerEnd, { capture: true, passive: true });
+window.addEventListener("pointercancel", onPointerEnd, { capture: true, passive: true });
+
+setInterval(() => {
+  if (document.visibilityState === "visible") {
+    maybeCheckActiveFreshness();
+  }
+}, IPAD_FRESHNESS_POLL_MS);
 
 function flushDirtyDocsOnHide() {
   for (const [id, doc] of openDocs) {
