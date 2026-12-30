@@ -374,6 +374,9 @@ export function setupBars() {
 
   // The object bar follows the selected annotation and steps aside while a text box is being typed in.
   model.onChange((reason) => {
+    if (reason === "draft") {
+      return;
+    }
     const selectedId = model.selectedId();
     if (!selectedId || !model.find(selectedId) || isTyping()) {
       hideObjectBar();

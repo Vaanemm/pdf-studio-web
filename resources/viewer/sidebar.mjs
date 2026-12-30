@@ -76,7 +76,11 @@ export function setupSidebar(button) {
   if (width) {
     document.documentElement.style.setProperty("--pdf-panel-width", width);
   }
-  model.onChange(refresh);
+  model.onChange((reason) => {
+    if (reason !== "draft") {
+      refresh();
+    }
+  });
   toggleSidebar(localStore.get(STORED_OPEN) === "1");
 }
 

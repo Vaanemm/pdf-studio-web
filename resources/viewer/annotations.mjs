@@ -17,7 +17,7 @@ export function onChange(callback) {
   return () => watchers.delete(callback);
 }
 
-const notify = (reason) => watchers.forEach((callback) => callback(reason));
+const notify = (reason, detail) => watchers.forEach((callback) => callback(reason, detail));
 
 export const list = () => committed;
 export const drafts = () => pending;
@@ -43,10 +43,10 @@ export function restore(annotations) {
   notify("replace");
 }
 
-function record(label, next) {
+function record(label, next, pages = null) {
   committed = next;
   toHost({ type: "edit", label, annotations: next });
-  notify("edit");
+  notify("edit", pages ? { pages } : undefined);
 }
 
 // --- Threads ---------------------------------------------------------------------
@@ -96,7 +96,13 @@ export function create(fields) {
 }
 
 export function add(annotations, label) {
-  record(label, [...committed, ...annotations]);
+  const pages = new Set();
+  for (const a of annotations) {
+    if (a?.page !== undefined) {
+      pages.add(a.page);
+    }
+  }
+  record(label, [...committed, ...annotations], pages);
 }
 
 /** Replies and state marks sit in a 24pt square at the root's top-left corner, as in Acrobat. */
@@ -108,10 +114,17 @@ export function patchMany(changes, label, added = []) {
   const removed = new Set();
   const patched = new Map();
   const moved = new Map();
+  const pages = new Set();
   for (const [id, change] of changes) {
     const target = find(id);
     if (!target) {
       continue;
+    }
+    if (target.page !== undefined) {
+      pages.add(target.page);
+    }
+    if (change?.page !== undefined) {
+      pages.add(change.page);
     }
     const childIds = threadOf(id).map((a) => a.id);
     if (change === null) {
@@ -124,6 +137,11 @@ export function patchMany(changes, label, added = []) {
       childIds.forEach((childId) => moved.set(childId, cornerOf(next)));
     }
   }
+  for (const a of added) {
+    if (a?.page !== undefined) {
+      pages.add(a.page);
+    }
+  }
   if (removed.size === 0 && patched.size === 0 && added.length === 0) {
     return;
   }
@@ -133,7 +151,7 @@ export function patchMany(changes, label, added = []) {
   record(label, [
     ...committed.filter((a) => !removed.has(a.id)).map((a) => patched.get(a.id) ?? (moved.has(a.id) ? { ...a, ...moved.get(a.id) } : a)),
     ...added,
-  ]);
+  ], pages);
 }
 
 export function patch(id, change, label) {
@@ -144,7 +162,8 @@ export function patch(id, change, label) {
 export function remove(id, label) {
   const target = committed.find((a) => a.id === id);
   if (target && isReply(target)) {
-    record(label, committed.filter((a) => a.id !== id).map((a) => (a.replyTo === id ? { ...a, replyTo: target.replyTo } : a)));
+    const pages = target.page !== undefined ? new Set([target.page]) : null;
+    record(label, committed.filter((a) => a.id !== id).map((a) => (a.replyTo === id ? { ...a, replyTo: target.replyTo } : a)), pages);
   } else {
     patchMany([[id, null]], label);
   }

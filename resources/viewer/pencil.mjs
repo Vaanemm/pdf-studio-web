@@ -894,7 +894,11 @@ export function setupPencilUi() {
     refreshBar();
   });
   onLassoChange(() => refreshBar());
-  model.onChange(() => refreshBar());
+  model.onChange((reason) => {
+    if (reason !== "draft") {
+      refreshBar();
+    }
+  });
   window.addEventListener("ps:sync-state", (event) => {
     syncState = { ...syncState, ...(event.detail || {}) };
     refreshBar();

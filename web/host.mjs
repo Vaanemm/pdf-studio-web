@@ -49,7 +49,13 @@ function validSpreadMode(mode) {
 }
 
 function cloneAnnotations(annotations) {
-  return Array.isArray(annotations) ? JSON.parse(JSON.stringify(annotations)) : [];
+  if (!Array.isArray(annotations)) {
+    return [];
+  }
+  if (typeof structuredClone === "function") {
+    return structuredClone(annotations);
+  }
+  return JSON.parse(JSON.stringify(annotations));
 }
 
 function loadState() {
@@ -307,13 +313,13 @@ class BrowserPdfDoc {
     const prev = {
       baseBytes: this.state.baseBytes,
       viewBytes: this.state.viewBytes,
-      annotations: cloneAnnotations(this.state.annotations),
+      annotations: this.state.annotations,
       formData: this.state.formData,
     };
     const next = {
       baseBytes: this.state.baseBytes,
       viewBytes: this.state.viewBytes,
-      annotations: annotations !== undefined ? cloneAnnotations(annotations) : cloneAnnotations(this.state.annotations),
+      annotations: annotations !== undefined ? [...annotations] : this.state.annotations,
       formData: formData !== undefined ? formData : this.state.formData,
     };
     this.undoStack.push({ label, state: prev });

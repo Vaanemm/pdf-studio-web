@@ -535,7 +535,10 @@ export function setupThumbnails() {
   pdfApp()?.eventBus?.on("pagesinit", () => syncAddBar());
   pdfApp()?.eventBus?.on("pagesloaded", () => syncAddBar());
   pdfApp()?.eventBus?.on("sidebarviewchanged", () => syncAddBar());
-  model.onChange(() => {
+  model.onChange((reason) => {
+    if (reason === "draft") {
+      return;
+    }
     if (multiMode) {
       syncVisuals();
     }

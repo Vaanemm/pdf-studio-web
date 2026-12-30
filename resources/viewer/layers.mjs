@@ -429,9 +429,14 @@ function syncViewport(index, layers, view = pageView(index)) {
   }
 }
 
-function mount({ div, markup, draw, ui }) {
-  if (div.lastElementChild !== ui || draw.nextElementSibling !== ui || markup.nextElementSibling !== draw) {
-    div.append(markup, draw, ui);
+function mount({ div, markup, draw, draft, ui }) {
+  if (
+    div.lastElementChild !== ui ||
+    draft.nextElementSibling !== ui ||
+    draw.nextElementSibling !== draft ||
+    markup.nextElementSibling !== draw
+  ) {
+    div.append(markup, draw, draft, ui);
   }
 }
 
@@ -449,6 +454,7 @@ export function attachLayers(view) {
     div: view.div,
     markup: svg("svg", { class: "pdf-markup-layer", preserveAspectRatio: "none" }),
     draw: svg("svg", { class: "pdf-draw-layer", preserveAspectRatio: "none" }),
+    draft: svg("svg", { class: "pdf-draft-layer", preserveAspectRatio: "none" }),
     ui: h("div", { className: "pdf-ui-layer", dataset: { page: String(index) } }),
     viewportKey: null,
     observer: new MutationObserver(() => {
@@ -463,9 +469,9 @@ export function attachLayers(view) {
 }
 
 export function clearLayers() {
-  for (const { observer, markup, draw, ui } of pageLayers.values()) {
+  for (const { observer, markup, draw, draft, ui } of pageLayers.values()) {
     observer.disconnect();
-    [markup, draw, ui].forEach((layer) => layer.remove());
+    [markup, draw, draft, ui].forEach((layer) => layer.remove());
   }
   pageLayers.clear();
   livePatches.clear();
@@ -497,6 +503,53 @@ export function redrawAll() {
   }
 }
 
+function renderDraftsInto(layers, viewport, index, addHtml) {
+  layers.draft.setAttribute("viewBox", `0 0 ${viewport.width} ${viewport.height}`);
+  layers.draft.setAttribute("width", String(viewport.width));
+  layers.draft.setAttribute("height", String(viewport.height));
+  layers.draft.replaceChildren();
+  const drafts = model.drafts().filter((item) => item.page === index);
+  for (const a of drafts.map(withPreview)) {
+    const drawer = DRAWERS[a.kind];
+    if (!drawer) {
+      continue;
+    }
+    const [layerKey, paint] = drawer;
+    const node = paint(a, viewport);
+    node.classList.add("pdf-draft");
+    if (layerKey === "ui") {
+      addHtml(node);
+    } else {
+      layers.draft.append(node);
+    }
+  }
+}
+
+/** Fast path for in-progress pen/shape drafts: only updates the tiny draft SVG overlay without rebuilding committed annotations. */
+export function redrawDrafts(index) {
+  const layers = pageLayers.get(index);
+  if (!layers) {
+    return;
+  }
+  const view = pageView(index);
+  const viewport = view?.pdfPage ? view.viewport?.clone({ scale: 1 }) : null;
+  if (!viewport) {
+    layers.draft.replaceChildren();
+    return;
+  }
+  if (!layers.viewportKey || layers.viewportKey !== viewportKey(viewport)) {
+    redraw(index);
+    return;
+  }
+  const drafts = model.drafts().filter((item) => item.page === index);
+  const hasUiDraft = drafts.some((a) => DRAWERS[a.kind]?.[0] === "ui");
+  if (hasUiDraft || layers.ui.querySelector(".pdf-draft")) {
+    redraw(index);
+    return;
+  }
+  renderDraftsInto(layers, viewport, index, () => {});
+}
+
 /** Rebuild a page's overlays from the threads, drafts, live previews, selection and hover. */
 export function redraw(index) {
   const layers = pageLayers.get(index);
@@ -511,6 +564,7 @@ export function redraw(index) {
     layers.viewportKey = null;
     layers.markup.replaceChildren();
     layers.draw.replaceChildren();
+    layers.draft.replaceChildren();
     for (const child of [...layers.ui.children]) {
       if (child !== editor) {
         child.remove();
@@ -531,21 +585,19 @@ export function redraw(index) {
     }
   }
   const addHtml = (...nodes) => nodes.forEach((node) => layers.ui.insertBefore(node, editor));
-  const draftIds = new Set(model.drafts().map((a) => a.id));
   const editingId = editor?.dataset.id;
   const selected = model.selectedId();
-  for (const a of [...model.threads(), ...model.drafts()].filter((item) => item.page === index).map(withPreview)) {
+  for (const a of model.threads().filter((item) => item.page === index).map(withPreview)) {
     const drawer = DRAWERS[a.kind];
     if (drawer && a.id !== editingId) {
       const [layerKey, paint] = drawer;
       const node = paint(a, viewport);
-      node.classList.toggle("pdf-draft", draftIds.has(a.id));
       if (layerKey === "ui") {
         addHtml(node);
       } else {
         layers[layerKey].append(node);
       }
-      if (a.kind === "note" && !draftIds.has(a.id)) {
+      if (a.kind === "note") {
         addNoteBadge(node, a, a.id === selected);
       }
     }
@@ -553,6 +605,7 @@ export function redraw(index) {
       addHtml(...frameNodes(a, viewport, a.id === selected));
     }
   }
+  renderDraftsInto(layers, viewport, index, addHtml);
   for (const renderOverlay of overlayRenderers) {
     renderOverlay(index, viewport, layers, addHtml);
   }
@@ -765,16 +818,34 @@ export function scrollToThread(a) {
   pdfViewer()?.scrollPageIntoView({ pageNumber: a.page + 1, destArray: [null, { name: "XYZ" }, null, top + 60, null], allowNegativeOffset: true });
 }
 
-// Redraw on model changes. A draft change only touches the pages its drafts are on now or were on before.
+// Redraw on model changes: drafts only touch the dedicated draft SVG layer; edits and selection only touch affected pages.
 let draftPages = new Set();
-model.onChange((reason) => {
-  if (reason !== "draft") {
-    redrawAll();
+let lastSelectedPage = null;
+model.onChange((reason, detail) => {
+  if (reason === "draft") {
+    const pages = new Set(model.drafts().map((a) => a.page));
+    [...draftPages, ...pages].forEach(redrawDrafts);
+    draftPages = pages;
     return;
   }
-  const pages = new Set(model.drafts().map((a) => a.page));
-  [...draftPages, ...pages].forEach(redraw);
-  draftPages = pages;
+  if (reason === "edit" && detail?.pages?.size) {
+    const selectedPage = model.selectedId() ? model.find(model.selectedId())?.page ?? null : null;
+    lastSelectedPage = selectedPage;
+    detail.pages.forEach(redraw);
+    return;
+  }
+  if (reason === "select") {
+    const nextPage = model.selectedId() ? model.find(model.selectedId())?.page ?? null : null;
+    const prevPage = lastSelectedPage;
+    lastSelectedPage = nextPage;
+    if (prevPage !== null || nextPage !== null) {
+      const affected = new Set([prevPage, nextPage].filter((p) => p !== null));
+      affected.forEach(redraw);
+      return;
+    }
+  }
+  lastSelectedPage = model.selectedId() ? model.find(model.selectedId())?.page ?? null : null;
+  redrawAll();
 });
 
 /**

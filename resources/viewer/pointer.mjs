@@ -46,9 +46,31 @@ let textClick = null;
 let inkRun = null;
 let lastShapeLine = null;
 let hoverRaf = 0;
+let draftRaf = 0;
+let pendingDraftFn = null;
 let eraserCursorEl = null;
 let touchHold = null;
 let lastTextBoxBlurAt = 0;
+
+function scheduleDraft(fn) {
+  pendingDraftFn = fn;
+  if (!draftRaf) {
+    draftRaf = requestAnimationFrame(() => {
+      draftRaf = 0;
+      const run = pendingDraftFn;
+      pendingDraftFn = null;
+      run?.();
+    });
+  }
+}
+
+function cancelPendingDraft() {
+  if (draftRaf) {
+    cancelAnimationFrame(draftRaf);
+    draftRaf = 0;
+  }
+  pendingDraftFn = null;
+}
 
 function resolvePasteTarget(clientX, clientY) {
   const direct = pageAt(clientX, clientY);
@@ -759,8 +781,15 @@ function onPointerMove(event) {
   }
   if (gesture.kind === "marker") {
     const point = toPdfPoint(gesture.page, event.clientX, event.clientY, { clamp: true });
-    const draft = markerDraft(gesture, point, event.shiftKey);
-    model.setDraft(draft ? [draft] : []);
+    const g = gesture;
+    const constrain = event.shiftKey;
+    scheduleDraft(() => {
+      if (gesture !== g) {
+        return;
+      }
+      const draft = markerDraft(g, point, constrain);
+      model.setDraft(draft ? [draft] : []);
+    });
     return;
   }
   if (gesture.kind === "text-select") {
@@ -813,7 +842,13 @@ function onPointerMove(event) {
           }
         }, 550);
       }
-      model.setDraft([shapeDraft(gesture, lastPoint, event.shiftKey, { skipAppend: true })]);
+      const g = gesture;
+      const constrain = event.shiftKey;
+      scheduleDraft(() => {
+        if (gesture === g && !g.snappedLine && !g.snappedPreview) {
+          model.setDraft([shapeDraft(g, lastPoint, constrain, { skipAppend: true })]);
+        }
+      });
     }
     return;
   }
@@ -824,7 +859,14 @@ function onPointerMove(event) {
       appendInkPoint(gesture.points, lastPoint.x, lastPoint.y, { smooth: false });
     }
     if (lastPoint) {
-      model.setDraft([shapeDraft(gesture, lastPoint, event.shiftKey, { alt: event.altKey })]);
+      const g = gesture;
+      const constrain = event.shiftKey;
+      const alt = event.altKey;
+      scheduleDraft(() => {
+        if (gesture === g) {
+          model.setDraft([shapeDraft(g, lastPoint, constrain, { alt })]);
+        }
+      });
     }
     return;
   }
@@ -836,7 +878,13 @@ function onPointerMove(event) {
       appendInkPoint(gesture.points, lastPoint.x, lastPoint.y, { smooth });
     }
     if (lastPoint) {
-      model.setDraft([shapeDraft(gesture, lastPoint, event.shiftKey, { skipAppend: true })]);
+      const g = gesture;
+      const constrain = event.shiftKey;
+      scheduleDraft(() => {
+        if (gesture === g) {
+          model.setDraft([shapeDraft(g, lastPoint, constrain, { skipAppend: true })]);
+        }
+      });
     }
     return;
   }
@@ -1030,6 +1078,7 @@ function onPointerUp(event) {
   }
   const done = gesture;
   gesture = null;
+  cancelPendingDraft();
   if (done) {
     clearLongPressTimer(done);
     clearHoldEraseTimer(done);
@@ -1252,7 +1301,11 @@ function commitDrawing(g, point, constrain, alt = false) {
   const style = (b) => JSON.stringify([b.page, b.color, b.width, b.opacity, Boolean(b.dashed)]);
   if (recent && style(recent) === style(draft)) {
     const ink = [...recent.ink, ...draft.ink];
-    model.patch(recent.id, { ink, rect: bbox(ink.flat()) }, "Draw");
+    const nextRect =
+      recent.rect?.length === 4 && draft.rect?.length === 4
+        ? bbox([...recent.rect, ...draft.rect])
+        : bbox(ink.flat());
+    model.patch(recent.id, { ink, rect: nextRect }, "Draw");
     inkRun = { ...inkRun, at: Date.now() };
     return;
   }
@@ -1351,6 +1404,7 @@ function cancelGesture(event) {
     preview(gesture.id, null);
   }
   // Gesture drafts have "pdf-" ids; a draft note or comment being written stays.
+  cancelPendingDraft();
   model.setDraft(model.drafts().filter((a) => !a.id.startsWith("pdf-")));
   gesture = null;
 }
