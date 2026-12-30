@@ -59,6 +59,16 @@ body {
   touch-action: none !important;
 }
 
+/* 4-side half-viewport overscroll so any edge of the PDF can be panned to screen center */
+#viewerContainer:not(.pdfPresentationMode) > .pdfViewer {
+  box-sizing: content-box;
+  padding: var(--ps-overscroll-y, 50dvh) var(--ps-overscroll-x, 50vw);
+}
+
+#viewerContainer:not(.pdfPresentationMode) > .pdfViewer:not(.scrollWrapped) {
+  width: max-content;
+}
+
 /* Selected page text: pdf.js's own tint (22% blue, or the OS accent color) is hard to see on many
    screens. Multiplied in, a stronger blue keeps the letters dark. The first rule is for pdf.js's
    painted selection, the second for the browser's when pdf.js does not paint it. */
@@ -362,9 +372,26 @@ button.pdf-status-pill:hover {
   cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M3 21l1.2-4.8L16.5 3.9a2 2 0 0 1 2.8 0l.8.8a2 2 0 0 1 0 2.8L7.8 19.8Z' fill='%23fff' stroke='%23000' stroke-width='1.4' stroke-linejoin='round'/%3E%3Cpath d='M3 21l1.2-4.8 3.6 3.6Z' fill='%23000'/%3E%3C/svg%3E") 3 21, crosshair;
 }
 
-#viewerContainer.pdf-tool-eraser,
+#viewerContainer.pdf-tool-eraser {
+  cursor: cell;
+}
+
 #viewerContainer.pdf-tool-eraser :is(.page, .page *) {
-  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='8.5' fill='rgba(255,255,255,0.75)' stroke='%231c1c1e' stroke-width='1.4'/%3E%3C/svg%3E") 12 12, cell;
+  cursor: none;
+}
+
+.pdf-eraser-cursor {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 980;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1.5px solid rgba(28, 28, 30, 0.85);
+  background: rgba(255, 255, 255, 0.28);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.82), inset 0 0 0 1px rgba(255, 255, 255, 0.45);
+  pointer-events: none;
+  will-change: transform;
 }
 
 #viewerContainer.pdf-tool-highlight,
@@ -626,6 +653,41 @@ body.pdf-studio-minimal .pdf-pencil-bar {
   background: currentColor;
   border: 1px solid rgba(128, 128, 128, 0.35);
   transition: width 100ms ease, height 100ms ease;
+}
+
+.pdf-pencil-width-dot.is-eraser {
+  box-sizing: border-box;
+  background: transparent;
+  border: 1.8px solid currentColor;
+  box-shadow: inset 0 0 0 1px rgba(128, 128, 128, 0.25);
+}
+
+.pdf-eraser-chip-ring {
+  display: block;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  background: light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.1));
+}
+
+.pdf-eraser-preview-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 86px;
+  border-radius: 10px;
+  background: light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.06));
+  border: 1px dashed light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.14));
+}
+
+.pdf-eraser-preview-circle {
+  display: block;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1.5px solid light-dark(rgba(28, 28, 30, 0.85), rgba(242, 242, 247, 0.9));
+  background: light-dark(rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0.14));
+  box-shadow: 0 0 0 1px light-dark(rgba(255, 255, 255, 0.85), rgba(0, 0, 0, 0.45));
+  transition: width 80ms ease, height 80ms ease;
 }
 
 .pdf-pencil-width-pop {

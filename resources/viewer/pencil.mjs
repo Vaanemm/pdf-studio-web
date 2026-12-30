@@ -8,7 +8,7 @@ import * as model from "./annotations.mjs";
 import { ICON, PALETTES, h, hostCommand, iconNode, pref, setPref } from "./core.mjs";
 import { pasteImageBlob, pickPicture } from "./insert.mjs";
 import { hasLassoSelection, lassoSelectionStyle, onLassoChange, recolorLassoSelection, setLassoSelectionWidth } from "./lasso.mjs";
-import { activeTool, chooseTool, onToolChange, setToolStyle, toolStyle } from "./tools.mjs";
+import { ERASER_SIZES, activeTool, chooseTool, eraserSize, onToolChange, setEraserSize, setToolStyle, toolStyle } from "./tools.mjs";
 
 const PENCIL_TOOLS = [
   ["ink", "Pen", ICON.ink],
@@ -30,6 +30,7 @@ const PEN_WIDTHS = [1, 2, 3, 5, 8, 12];
 
 let barEl = null;
 let widthPopEl = null;
+let widthPopMode = null;
 let imagePopEl = null;
 let lastPencilTool = pref("pencilTool", "ink");
 if (!["ink", "shape", "highlight", "marker", "eraser", "lasso"].includes(lastPencilTool)) {
@@ -104,9 +105,15 @@ function currentWidthTarget() {
   return "ink";
 }
 
+function isEraserWidthMode() {
+  const active = activeTool();
+  return active === "eraser" || (active === "hand" && lastPencilTool === "eraser");
+}
+
 function closeWidthPopover() {
   widthPopEl?.remove();
   widthPopEl = null;
+  widthPopMode = null;
   barEl?._widthBtn?.setAttribute("aria-expanded", "false");
 }
 
@@ -230,6 +237,83 @@ function toggleWidthPopover() {
   if (!barEl?._widthBtn) return;
 
   const lassoActive = activeTool() === "lasso" && hasLassoSelection();
+  const eraserMode = !lassoActive && isEraserWidthMode();
+  widthPopMode = eraserMode ? "eraser" : "pen";
+
+  if (eraserMode) {
+    const currentSize = eraserSize();
+    widthPopEl = h("div", { className: "pdf-pencil-width-pop pdf-pencil-eraser-pop", role: "dialog", "aria-label": "Eraser size" });
+
+    const readout = h("span", { className: "pdf-pencil-width-value" }, `${currentSize} px`);
+    const slider = h("input", {
+      type: "range",
+      className: "pdf-pencil-width-slider",
+      min: "6",
+      max: "80",
+      step: "1",
+      value: String(currentSize),
+      "aria-label": "Eraser size slider",
+    });
+
+    const previewCircle = h("span", {
+      className: "pdf-eraser-preview-circle",
+      style: { width: `${currentSize}px`, height: `${currentSize}px` },
+    });
+    const previewBox = h("div", { className: "pdf-eraser-preview-box", "aria-hidden": "true" }, previewCircle);
+
+    const chips = ERASER_SIZES.map((w) => {
+      const ringSize = Math.round(6 + ((w - 8) / 64) * 18);
+      const btn = h(
+        "button",
+        {
+          type: "button",
+          className: `pdf-pencil-width-chip pdf-eraser-chip${Math.abs(w - currentSize) < 1 ? " active" : ""}`,
+          title: `${w} px`,
+          "aria-label": `${w} px`,
+          onclick: () => applyEraserSize(w),
+        },
+        h("span", { className: "pdf-eraser-chip-ring", style: { width: `${ringSize}px`, height: `${ringSize}px` } }),
+      );
+      btn.dataset.size = String(w);
+      return btn;
+    });
+
+    const applyEraserSize = (value) => {
+      const size = Math.round(Math.max(6, Math.min(80, Number(value) || 24)));
+      setEraserSize(size);
+      if (activeTool() !== "eraser") {
+        setLastPencilTool("eraser");
+        chooseTool("eraser");
+      }
+      slider.value = String(size);
+      readout.textContent = `${size} px`;
+      previewCircle.style.width = `${size}px`;
+      previewCircle.style.height = `${size}px`;
+      for (const chip of chips) {
+        chip.classList.toggle("active", Math.abs(Number(chip.dataset.size) - size) < 1);
+      }
+      refreshBar();
+    };
+
+    slider.addEventListener("input", () => applyEraserSize(slider.value));
+
+    widthPopEl.append(
+      h("div", { className: "pdf-pencil-width-chips" }, ...chips),
+      previewBox,
+      h("div", { className: "pdf-pencil-width-row" }, slider, readout),
+    );
+
+    const btnRect = barEl._widthBtn.getBoundingClientRect();
+    const barRect = barEl.getBoundingClientRect();
+    document.body.append(widthPopEl);
+    const popRect = widthPopEl.getBoundingClientRect();
+    const left = Math.max(8, Math.min(btnRect.left + btnRect.width / 2 - popRect.width / 2, window.innerWidth - popRect.width - 8));
+    widthPopEl.style.left = `${left}px`;
+    widthPopEl.style.top = `${barRect.bottom + 8}px`;
+    barEl._widthBtn.setAttribute("aria-expanded", "true");
+    return;
+  }
+
   const widthTarget = currentWidthTarget();
   const currentWidth = (lassoActive ? lassoSelectionStyle().width : null) ?? (Number(toolStyle(widthTarget)?.width) || 2);
   widthPopEl = h("div", { className: "pdf-pencil-width-pop", role: "dialog", "aria-label": "Pen thickness" });
@@ -624,12 +708,27 @@ function refreshBar() {
   }
   barEl._customInput.disabled = readOnly;
 
-  const widthTarget = currentWidthTarget();
-  const inkWidth = (lassoActive ? lassoStyle.width : null) ?? (Number(toolStyle(widthTarget)?.width) || 2);
-  const dotPx = Math.min(18, Math.max(3, inkWidth * 1.6));
-  barEl._widthDot.style.width = `${dotPx}px`;
-  barEl._widthDot.style.height = `${dotPx}px`;
-  barEl._widthDot.style.backgroundColor = lassoActive ? (lassoStyle.color ?? "#000000") : (toolStyle(widthTarget)?.color ?? "#000000");
+  const eraserMode = !lassoActive && isEraserWidthMode();
+  if (eraserMode) {
+    const eSize = eraserSize();
+    const ringPx = Math.min(22, Math.max(6, Math.round(5 + (eSize / 80) * 17)));
+    barEl._widthDot.classList.add("is-eraser");
+    barEl._widthDot.style.width = `${ringPx}px`;
+    barEl._widthDot.style.height = `${ringPx}px`;
+    barEl._widthDot.style.backgroundColor = "";
+    barEl._widthBtn.title = `Eraser size (${eSize} px)`;
+    barEl._widthBtn.setAttribute("aria-label", "Eraser size");
+  } else {
+    barEl._widthDot.classList.remove("is-eraser");
+    barEl._widthBtn.title = "Pen thickness";
+    barEl._widthBtn.setAttribute("aria-label", "Pen thickness");
+    const widthTarget = currentWidthTarget();
+    const inkWidth = (lassoActive ? lassoStyle.width : null) ?? (Number(toolStyle(widthTarget)?.width) || 2);
+    const dotPx = Math.min(18, Math.max(3, inkWidth * 1.6));
+    barEl._widthDot.style.width = `${dotPx}px`;
+    barEl._widthDot.style.height = `${dotPx}px`;
+    barEl._widthDot.style.backgroundColor = lassoActive ? (lassoStyle.color ?? "#000000") : (toolStyle(widthTarget)?.color ?? "#000000");
+  }
   barEl._widthBtn.disabled = readOnly;
 
   if (barEl._palmLockBtn) {
@@ -672,6 +771,9 @@ export function setupPencilUi() {
     }
     if (["ink", "shape", "highlight", "marker", "eraser", "lasso"].includes(tool)) {
       lastPencilTool = tool;
+    }
+    if (widthPopEl && (isEraserWidthMode() ? "eraser" : "pen") !== widthPopMode) {
+      closeWidthPopover();
     }
     refreshBar();
   });

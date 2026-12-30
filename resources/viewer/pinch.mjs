@@ -108,9 +108,11 @@ function findAnchorPage(viewerEl, clientX, clientY) {
     if (clientY >= rect.top && clientY <= rect.bottom && clientX >= rect.left && clientX <= rect.right) {
       return page;
     }
+    const dx = Math.max(rect.left - clientX, 0, clientX - rect.right);
     const dy = Math.max(rect.top - clientY, 0, clientY - rect.bottom);
-    if (dy < closestDist) {
-      closestDist = dy;
+    const dist = Math.hypot(dx, dy);
+    if (dist < closestDist) {
+      closestDist = dist;
       closest = page;
     }
   }

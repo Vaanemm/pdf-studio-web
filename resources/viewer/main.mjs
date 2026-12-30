@@ -214,6 +214,15 @@ function start() {
     }
   };
   const viewerEl = document.getElementById("viewerContainer");
+  const updateOverscrollVars = () => {
+    if (!viewerEl) return;
+    viewerEl.style.setProperty("--ps-overscroll-x", `${Math.round(viewerEl.clientWidth * 0.5)}px`);
+    viewerEl.style.setProperty("--ps-overscroll-y", `${Math.round(viewerEl.clientHeight * 0.5)}px`);
+  };
+  updateOverscrollVars();
+  if (viewerEl) {
+    new ResizeObserver(updateOverscrollVars).observe(viewerEl);
+  }
   viewerEl?.addEventListener("transitionend", (event) => {
     if (
       event.target === viewerEl &&
@@ -246,17 +255,17 @@ function start() {
       scheduleViewStateReport();
     }
     if (!restoringView && typeof presetValue === "string") {
-      requestAnimationFrame(centerCurrentPage);
+      requestAnimationFrame(() => centerCurrentPage({ verticalIfFit: presetValue === "page-fit" }));
     }
   });
-  // Likewise on reaching another page: a rotated page can be wider than the view and would show only its left part.
+  // In Single Page mode, center a page that fits horizontally; in continuous scrolling, preserve horizontal overscroll pan.
   bus.on("pagechanging", ({ pageNumber }) => {
     const view = pdfViewer()?.getPageView(pageNumber - 1);
     if (view?.div) {
       attachLayers(view);
     }
-    if (!restoringView) {
-      requestAnimationFrame(centerCurrentPage);
+    if (!restoringView && pdfViewer()?.scrollMode === 3 && view?.div && viewerEl && view.div.clientWidth <= viewerEl.clientWidth) {
+      requestAnimationFrame(() => centerCurrentPage({ verticalIfFit: true }));
     }
   });
   // Scroll and spread modes are tracked per file in view-state rather than as a global preference.
@@ -317,14 +326,40 @@ function setZoomValue(value) {
   pdfApp().eventBus.dispatch("scalechanged", { source: window, value });
 }
 
-function centerCurrentPage() {
+function centerCurrentPage({ verticalIfFit = false } = {}) {
   const scroller = document.getElementById("viewerContainer");
-  if (!scroller || scroller.scrollWidth <= scroller.clientWidth + 2) {
+  const viewer = PDFViewerApplication.pdfViewer;
+  if (!scroller || !viewer?.pdfDocument) {
     return;
   }
-  const pageBox = PDFViewerApplication.pdfViewer.getPageView(PDFViewerApplication.page - 1)?.div.getBoundingClientRect();
-  if (pageBox) {
-    scroller.scrollLeft += pageBox.left + pageBox.width / 2 - (scroller.getBoundingClientRect().left + scroller.clientWidth / 2);
+  const pageDiv = viewer.getPageView(PDFViewerApplication.page - 1)?.div;
+  if (!pageDiv) {
+    return;
+  }
+  const targetEl = pageDiv.parentElement?.classList.contains("spread") ? pageDiv.parentElement : pageDiv;
+  const box = targetEl.getBoundingClientRect();
+  const sr = scroller.getBoundingClientRect();
+  if (box.width > 0) {
+    scroller.scrollLeft += box.left + box.width / 2 - (sr.left + scroller.clientWidth / 2);
+  }
+  if (verticalIfFit && viewer.scrollMode === 3 && box.height > 0 && box.height <= scroller.clientHeight) {
+    scroller.scrollTop += box.top + box.height / 2 - (sr.top + scroller.clientHeight / 2);
+  }
+}
+
+function alignInitialPageTop(pageNumber) {
+  const scroller = document.getElementById("viewerContainer");
+  const viewer = pdfViewer();
+  const pageDiv = viewer?.getPageView(pageNumber - 1)?.div;
+  if (!scroller || !viewer || !pageDiv) {
+    return;
+  }
+  if (viewer.scrollMode === 3 && pageDiv.clientHeight <= scroller.clientHeight) {
+    const sr = scroller.getBoundingClientRect();
+    const pr = pageDiv.getBoundingClientRect();
+    scroller.scrollTop += pr.top + pr.height / 2 - (sr.top + scroller.clientHeight / 2);
+  } else {
+    scroller.scrollTop = Math.max(0, pageDiv.offsetTop - 10);
   }
 }
 
@@ -614,8 +649,19 @@ function restoreView(previous, requestedPage) {
   if (previous?.location && previous.location.pageNumber === pageNumber && previous.location.top != null) {
     const { left, top } = previous.location;
     pdfViewer().scrollPageIntoView({ pageNumber, destArray: [null, { name: "XYZ" }, left, top, null], allowNegativeOffset: true });
-  } else if (requestedPage) {
+    if (left == null) {
+      centerCurrentPage();
+    }
+  } else {
     pdfViewer().currentPageNumber = pageNumber;
+    alignInitialPageTop(pageNumber);
+    centerCurrentPage({ verticalIfFit: true });
+    if (restoringView) {
+      requestAnimationFrame(() => {
+        alignInitialPageTop(pageNumber);
+        centerCurrentPage({ verticalIfFit: true });
+      });
+    }
   }
 }
 
@@ -974,9 +1020,11 @@ function routeKey(event) {
     const viewer = !inUi && pdfViewer();
     if (viewer?.pdfDocument && viewer.scrollMode === 3) {
       const scroller = document.getElementById("viewerContainer");
-      const fits = !scroller || scroller.scrollHeight <= scroller.clientHeight + 24;
-      const atBottom = !scroller || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 8;
-      const atTop = !scroller || scroller.scrollTop <= 8;
+      const pageBox = viewer.getPageView(viewer.currentPageNumber - 1)?.div.getBoundingClientRect();
+      const sr = scroller?.getBoundingClientRect();
+      const fits = !pageBox || !sr || pageBox.height <= sr.height + 16;
+      const atBottom = !pageBox || !sr || pageBox.bottom <= sr.bottom + 8;
+      const atTop = !pageBox || !sr || pageBox.top >= sr.top - 8;
       const shouldTurn = event.shiftKey ? fits || atTop : fits || atBottom;
       if (document.activeElement?.closest?.("#toolbarContainer")) {
         document.activeElement.blur();
@@ -989,7 +1037,7 @@ function routeKey(event) {
           viewer.nextPage();
         }
         if (scroller) {
-          scroller.scrollTop = 0;
+          alignInitialPageTop(viewer.currentPageNumber);
         }
         return;
       }

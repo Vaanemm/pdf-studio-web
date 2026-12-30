@@ -15,7 +15,7 @@ import { cancelPinchSession } from "./pinch.mjs";
 import { cancelTextSelection, createSelectionSession, finishTextSelection, updateTextSelection } from "./selection.mjs";
 import { matchArrowheadForLine, recognizeShape, snapLineEndpoint } from "./shapes.mjs";
 import { thumbnailContextMenu } from "./thumbnails.mjs";
-import { DRAG_TOOLS, TEXT_MARKS, activeTool, afterUse, chooseTool, fieldsFor, markerHeight, onToolChange, toolStyle } from "./tools.mjs";
+import { DRAG_TOOLS, TEXT_MARKS, activeTool, afterUse, chooseTool, eraserSize, fieldsFor, markerHeight, onToolChange, toolStyle } from "./tools.mjs";
 import { closeMenu, openMenu } from "./ui.mjs";
 
 /** CSS pixels a press must travel to become a drag; also how far apart a double click may land. */
@@ -40,6 +40,27 @@ let textClick = null;
 let inkRun = null;
 let lastShapeLine = null;
 let hoverRaf = 0;
+let eraserCursorEl = null;
+
+function showEraserCursor(clientX, clientY) {
+  const d = eraserSize();
+  if (!eraserCursorEl) {
+    eraserCursorEl = document.createElement("div");
+    eraserCursorEl.className = "pdf-eraser-cursor";
+    eraserCursorEl.setAttribute("aria-hidden", "true");
+    document.body.append(eraserCursorEl);
+  }
+  eraserCursorEl.style.width = `${d}px`;
+  eraserCursorEl.style.height = `${d}px`;
+  eraserCursorEl.style.transform = `translate3d(${Math.round(clientX - d / 2)}px, ${Math.round(clientY - d / 2)}px, 0)`;
+  eraserCursorEl.hidden = false;
+}
+
+function hideEraserCursor() {
+  if (eraserCursorEl) {
+    eraserCursorEl.hidden = true;
+  }
+}
 
 function nextClickCount(x, y) {
   const now = performance.now();
@@ -65,6 +86,7 @@ export function setupPointer() {
     clearTimeout(hoverTimer);
     hoverTimer = 0;
     penHovering = false;
+    hideEraserCursor();
   };
 
   document.addEventListener(
@@ -158,11 +180,16 @@ export function setupPointer() {
   onToolChange(() => {
     inkRun = null;
     lastShapeLine = null;
+    if (activeTool() !== "eraser") {
+      hideEraserCursor();
+    }
   });
+  window.addEventListener("blur", hideEraserCursor);
   document.addEventListener("contextmenu", onContextMenu, true);
   container.addEventListener("pointerleave", () => {
     setHovered(null);
     hidePeek();
+    hideEraserCursor();
   });
 }
 
@@ -215,7 +242,7 @@ function appendInkPoint(points, x, y, { smooth = false } = {}) {
 
 /** Erase any stroke or mark touched at `point`, showing a live preview until release. */
 function sweepErase(g, point) {
-  const radius = Math.max(10, 10 * point.perPixel);
+  const radius = (eraserSize() / 2) * point.perPixel;
   for (const a of model.threads()) {
     if (a.page !== g.page || !ERASABLE_KINDS.has(a.kind) || g.removedIds.has(a.id)) {
       continue;
@@ -386,6 +413,7 @@ function startToolPress(event, tool, point, { isPen = false } = {}) {
     if (!canEdit()) {
       return;
     }
+    showEraserCursor(event.clientX, event.clientY);
     const g = { kind: "erase", page: point.page, isPen, removedIds: new Set(), trimmedInk: new Map(), capture: true };
     startGesture(event, g);
     sweepErase(g, point);
@@ -444,11 +472,22 @@ function startToolPress(event, tool, point, { isPen = false } = {}) {
 
 function onPointerMove(event) {
   if (!gesture) {
+    const tool = activeTool();
+    const isEraserActive =
+      tool === "eraser" || (tool === "hand" && event.pointerType === "pen" && activePencilTool() === "eraser");
+    if (isEraserActive && event.buttons === 0 && canEdit() && event.target?.closest?.(".page")) {
+      showEraserCursor(event.clientX, event.clientY);
+    } else {
+      hideEraserCursor();
+    }
     queueHover(event);
     return;
   }
   if (event.pointerId !== undefined && event.pointerId !== gesture.pointerId) {
     return;
+  }
+  if (gesture.kind === "erase") {
+    showEraserCursor(event.clientX, event.clientY);
   }
   const threshold = gesture.isPen && (gesture.tool === "ink" || gesture.tool === "shape" || gesture.kind === "marker")
     ? 1.5
@@ -480,17 +519,10 @@ function onPointerMove(event) {
     return;
   }
   if (gesture.kind === "marker") {
-    const point = toPdfPoint(gesture.page, event.clientX, event.clientY);
+    const point = toPdfPoint(gesture.page, event.clientX, event.clientY, { clamp: true });
     const draft = markerDraft(gesture, point, event.shiftKey);
     model.setDraft(draft ? [draft] : []);
     return;
-  }
-  if (gesture.kind === "lasso-draw") {
-    clearLassoLoop();
-  }
-  if (gesture.kind === "lasso-move" || gesture.kind === "lasso-resize") {
-    cancelLassoPreview();
-    showLassoBar();
   }
   if (gesture.kind === "text-select") {
     updateTextSelection(gesture.selSession, event.clientX, event.clientY);
@@ -503,7 +535,7 @@ function onPointerMove(event) {
     return;
   }
   if (gesture.kind === "draw" && gesture.tool === "shape") {
-    const point = toPdfPoint(gesture.page, event.clientX, event.clientY);
+    const point = toPdfPoint(gesture.page, event.clientX, event.clientY, { clamp: true });
     if (gesture.snappedLine) {
       model.setDraft([snappedShapeDraft(gesture, { kind: "line", line: shapeLineCoords(gesture.snappedLine, point, event.shiftKey), shapeName: "Line" })]);
       return;
@@ -517,7 +549,7 @@ function onPointerMove(event) {
     let lastPoint;
     const smooth = Boolean(gesture.isPen || globalThis.__PDF_STUDIO_WEB__);
     for (const sample of coalescedOf(event)) {
-      lastPoint = toPdfPoint(gesture.page, sample.clientX, sample.clientY);
+      lastPoint = toPdfPoint(gesture.page, sample.clientX, sample.clientY, { clamp: true });
       appendInkPoint(gesture.points, lastPoint.x, lastPoint.y, { smooth });
     }
     if (lastPoint) {
@@ -549,7 +581,7 @@ function onPointerMove(event) {
   if (gesture.kind === "draw" && gesture.tool === "arrow") {
     let lastPoint;
     for (const sample of coalescedOf(event)) {
-      lastPoint = toPdfPoint(gesture.page, sample.clientX, sample.clientY);
+      lastPoint = toPdfPoint(gesture.page, sample.clientX, sample.clientY, { clamp: true });
       appendInkPoint(gesture.points, lastPoint.x, lastPoint.y, { smooth: false });
     }
     if (lastPoint) {
@@ -561,7 +593,7 @@ function onPointerMove(event) {
     let lastPoint;
     const smooth = Boolean(gesture.isPen || globalThis.__PDF_STUDIO_WEB__);
     for (const sample of coalescedOf(event)) {
-      lastPoint = toPdfPoint(gesture.page, sample.clientX, sample.clientY);
+      lastPoint = toPdfPoint(gesture.page, sample.clientX, sample.clientY, { clamp: true });
       appendInkPoint(gesture.points, lastPoint.x, lastPoint.y, { smooth });
     }
     if (lastPoint) {
@@ -569,7 +601,8 @@ function onPointerMove(event) {
     }
     return;
   }
-  const point = toPdfPoint(gesture.page, event.clientX, event.clientY);
+  const clampPoint = gesture.kind === "draw" || gesture.kind === "textbox";
+  const point = toPdfPoint(gesture.page, event.clientX, event.clientY, { clamp: clampPoint });
   if (gesture.kind === "move") {
     closeCard();
     hideObjectBar();
@@ -767,7 +800,8 @@ function onPointerUp(event) {
       // ignore if capture was already dropped by Safari
     }
   }
-  const point = toPdfPoint(done.page, event.clientX, event.clientY);
+  const clampDone = done.kind === "draw" || done.kind === "marker" || done.kind === "textbox";
+  const point = toPdfPoint(done.page, event.clientX, event.clientY, { clamp: clampDone });
   if (done.kind === "lasso-draw") {
     if (done.dragging) {
       finishLassoLoop();
@@ -825,6 +859,9 @@ function onPointerUp(event) {
   } else if (done.kind === "draw") {
     commitDrawing(done, point, event.shiftKey, event.altKey);
   } else if (done.kind === "erase") {
+    if (done.isPen || event.pointerType !== "mouse" || activeTool() !== "eraser") {
+      hideEraserCursor();
+    }
     clearErasePreviews(done);
     const changes = [];
     for (const id of done.removedIds) {
@@ -1028,6 +1065,7 @@ function cancelGesture(event) {
     cancelTextSelection(gesture.selSession);
   }
   if (gesture.kind === "erase") {
+    hideEraserCursor();
     clearErasePreviews(gesture);
   }
   if (gesture.id) {

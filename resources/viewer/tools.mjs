@@ -210,6 +210,18 @@ export function setDocumentMarkerHeight(height) {
 
 export const markerHeight = () => docMarkerHeight ?? currentStyles.marker?.width ?? 12;
 
+export const ERASER_SIZES = [8, 16, 24, 36, 52, 72];
+const DEFAULT_ERASER_SIZE = 24;
+
+export const eraserSize = () =>
+  Math.max(6, Math.min(80, Number(pref("eraserSize", DEFAULT_ERASER_SIZE)) || DEFAULT_ERASER_SIZE));
+
+export function setEraserSize(size) {
+  const next = Math.round(Math.max(6, Math.min(80, Number(size) || DEFAULT_ERASER_SIZE)));
+  setPref("eraserSize", next);
+  announce();
+}
+
 export function setDocumentTextStyle(style, { perDocument = false } = {}) {
   perDocumentFreetext = Boolean(perDocument);
   docFreetextStyle = perDocumentFreetext ? sanitizeFreetextStyle(style) : null;

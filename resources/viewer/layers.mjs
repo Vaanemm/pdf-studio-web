@@ -612,9 +612,15 @@ export function preview(id, patch) {
 // --- Geometry queries ------------------------------------------------------------------
 
 /** A client point as `{ page, x, y, box, perPixel }`: PDF coordinates, the page layer's client box, PDF units per CSS pixel. */
-function locate(page, box, clientX, clientY) {
+function locate(page, box, clientX, clientY, clamp = false) {
   const viewport = baseViewport(page);
-  const [x, y] = fromFrac(viewport, (clientX - box.left) / box.width, (clientY - box.top) / box.height);
+  let fx = (clientX - box.left) / box.width;
+  let fy = (clientY - box.top) / box.height;
+  if (clamp) {
+    fx = Math.max(0, Math.min(1, fx));
+    fy = Math.max(0, Math.min(1, fy));
+  }
+  const [x, y] = fromFrac(viewport, fx, fy);
   return { page, x, y, box, perPixel: viewport.width / box.width };
 }
 
@@ -642,9 +648,9 @@ export function pageNear(clientX, clientY, reach = 400) {
   return nearest && locate(nearest.page, nearest.box, clientX, clientY);
 }
 
-/** Like `pageAt` but for a known page, and also off the page (drags continue past its edge). */
-export function toPdfPoint(page, clientX, clientY) {
-  return locate(page, pageLayers.get(page)?.ui.getBoundingClientRect(), clientX, clientY);
+/** Like `pageAt` but for a known page, and also off the page (drags continue past its edge unless `clamp` is true). */
+export function toPdfPoint(page, clientX, clientY, { clamp = false } = {}) {
+  return locate(page, pageLayers.get(page)?.ui.getBoundingClientRect(), clientX, clientY, clamp);
 }
 
 /** The topmost thread root at a point from `pageAt` (never a note icon), with 4 CSS pixels of slack; the stable sort keeps the newest of equal ranks last. */
