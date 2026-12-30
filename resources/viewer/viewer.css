@@ -60,13 +60,13 @@ body {
   touch-action: none !important;
 }
 
-/* 4-side half-viewport overscroll so any edge of the PDF can be panned to screen center */
-#viewerContainer:not(.pdfPresentationMode) > .pdfViewer {
+/* 4-side half-viewport overscroll so any edge of the PDF can be panned to screen center (iPad/web only) */
+#viewerContainer.pdf-overscroll:not(.pdfPresentationMode) > .pdfViewer {
   box-sizing: content-box;
   padding: var(--ps-overscroll-y, 50dvh) var(--ps-overscroll-x, 50vw);
 }
 
-#viewerContainer:not(.pdfPresentationMode) > .pdfViewer:not(.scrollWrapped) {
+#viewerContainer.pdf-overscroll:not(.pdfPresentationMode) > .pdfViewer:not(.scrollWrapped) {
   width: max-content;
 }
 

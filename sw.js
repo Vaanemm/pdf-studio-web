@@ -1,6 +1,6 @@
 /* Service Worker for PDF Studio iPad PWA — caches app shell offline while skipping Google APIs. */
 
-const CACHE_NAME = "pdf-studio-shell-v33";
+const CACHE_NAME = "pdf-studio-shell-v34";
 const PRECACHE = [
   "./",
   "./index.html",

@@ -228,13 +228,13 @@ function start() {
     }
   };
   const viewerEl = document.getElementById("viewerContainer");
-  const updateOverscrollVars = () => {
-    if (!viewerEl) return;
-    viewerEl.style.setProperty("--ps-overscroll-x", `${Math.round(viewerEl.clientWidth * 0.5)}px`);
-    viewerEl.style.setProperty("--ps-overscroll-y", `${Math.round(viewerEl.clientHeight * 0.5)}px`);
-  };
-  updateOverscrollVars();
-  if (viewerEl) {
+  if (globalThis.__PDF_STUDIO_WEB__ && viewerEl) {
+    viewerEl.classList.add("pdf-overscroll");
+    const updateOverscrollVars = () => {
+      viewerEl.style.setProperty("--ps-overscroll-x", `${Math.round(viewerEl.clientWidth * 0.5)}px`);
+      viewerEl.style.setProperty("--ps-overscroll-y", `${Math.round(viewerEl.clientHeight * 0.5)}px`);
+    };
+    updateOverscrollVars();
     new ResizeObserver(updateOverscrollVars).observe(viewerEl);
   }
   viewerEl?.addEventListener("transitionend", (event) => {
@@ -272,14 +272,18 @@ function start() {
       requestAnimationFrame(() => centerCurrentPage({ verticalIfFit: presetValue === "page-fit" }));
     }
   });
-  // In Single Page mode, center a page that fits horizontally; in continuous scrolling, preserve horizontal overscroll pan.
+  // On iPad/web, preserve horizontal overscroll pan across pages in continuous scroll mode.
   bus.on("pagechanging", ({ pageNumber }) => {
     const view = pdfViewer()?.getPageView(pageNumber - 1);
     if (view?.div) {
       attachLayers(view);
     }
-    if (!restoringView && pdfViewer()?.scrollMode === 3 && view?.div && viewerEl && view.div.clientWidth <= viewerEl.clientWidth) {
-      requestAnimationFrame(() => centerCurrentPage({ verticalIfFit: true }));
+    if (!restoringView) {
+      if (!globalThis.__PDF_STUDIO_WEB__) {
+        requestAnimationFrame(() => centerCurrentPage());
+      } else if (pdfViewer()?.scrollMode === 3 && view?.div && viewerEl && view.div.clientWidth <= viewerEl.clientWidth) {
+        requestAnimationFrame(() => centerCurrentPage({ verticalIfFit: true }));
+      }
     }
   });
   // Scroll and spread modes are tracked per file in view-state rather than as a global preference.
@@ -663,10 +667,10 @@ function restoreView(previous, requestedPage) {
   if (previous?.location && previous.location.pageNumber === pageNumber && previous.location.top != null) {
     const { left, top } = previous.location;
     pdfViewer().scrollPageIntoView({ pageNumber, destArray: [null, { name: "XYZ" }, left, top, null], allowNegativeOffset: true });
-    if (left == null) {
+    if (globalThis.__PDF_STUDIO_WEB__ && left == null) {
       centerCurrentPage();
     }
-  } else {
+  } else if (globalThis.__PDF_STUDIO_WEB__) {
     pdfViewer().currentPageNumber = pageNumber;
     alignInitialPageTop(pageNumber);
     centerCurrentPage({ verticalIfFit: true });
@@ -676,6 +680,8 @@ function restoreView(previous, requestedPage) {
         centerCurrentPage({ verticalIfFit: true });
       });
     }
+  } else if (requestedPage) {
+    pdfViewer().currentPageNumber = pageNumber;
   }
 }
 
