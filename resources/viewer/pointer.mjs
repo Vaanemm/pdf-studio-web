@@ -210,12 +210,52 @@ export function setupPointer() {
     hideEraserCursor();
   };
 
+  const isWebTouchPan = Boolean(globalThis.__PDF_STUDIO_WEB__);
+  let touchPan = null;
+  let momentumRaf = 0;
+
+  const stopTouchMomentum = () => {
+    if (momentumRaf) {
+      cancelAnimationFrame(momentumRaf);
+      momentumRaf = 0;
+    }
+  };
+  const cancelTouchPan = () => {
+    touchPan = null;
+    stopTouchMomentum();
+  };
+  const startTouchMomentum = (initVx, initVy) => {
+    stopTouchMomentum();
+    let vx = initVx;
+    let vy = initVy;
+    let lastTs = performance.now();
+    const step = (ts) => {
+      momentumRaf = 0;
+      const dt = Math.max(1, Math.min(40, ts - lastTs));
+      lastTs = ts;
+      const prevLeft = container.scrollLeft;
+      const prevTop = container.scrollTop;
+      container.scrollLeft -= vx * dt;
+      container.scrollTop -= vy * dt;
+      const decay = Math.pow(0.945, dt / 16.667);
+      vx *= decay;
+      vy *= decay;
+      const hitWall = container.scrollLeft === prevLeft && container.scrollTop === prevTop;
+      if (hitWall || Math.hypot(vx, vy) < 0.08) {
+        return;
+      }
+      momentumRaf = requestAnimationFrame(step);
+    };
+    momentumRaf = requestAnimationFrame(step);
+  };
+
   document.addEventListener(
     "pointermove",
     (event) => {
       if (event.pointerType !== "pen") return;
       if (event.buttons === 0) {
         penHovering = true;
+        cancelTouchPan();
         clearTimeout(hoverTimer);
         hoverTimer = setTimeout(() => {
           hoverTimer = 0;
@@ -227,75 +267,64 @@ export function setupPointer() {
     },
     { capture: true, passive: true },
   );
-  const canLockScrollForPen = Boolean(
-    globalThis.__PDF_STUDIO_WEB__ || window.matchMedia?.("(pointer: coarse)")?.matches || navigator.maxTouchPoints > 1,
-  );
-  const lockScrollForPen = () => {
-    if (!canLockScrollForPen || container.classList.contains("pdf-pen-active")) {
-      return;
-    }
-    const { scrollLeft, scrollTop } = container;
-    container.classList.add("pdf-pen-active");
-    if (container.scrollLeft !== scrollLeft) {
-      container.scrollLeft = scrollLeft;
-    }
-    if (container.scrollTop !== scrollTop) {
-      container.scrollTop = scrollTop;
-    }
-  };
-  const unlockScrollForPen = () => {
-    if (!container.classList.contains("pdf-pen-active")) {
-      return;
-    }
-    const { scrollLeft, scrollTop } = container;
-    container.classList.remove("pdf-pen-active");
-    if (container.scrollLeft !== scrollLeft) {
-      container.scrollLeft = scrollLeft;
-    }
-    if (container.scrollTop !== scrollTop) {
-      container.scrollTop = scrollTop;
-    }
-  };
 
   for (const type of ["pointerleave", "pointercancel", "pointerup"]) {
     document.addEventListener(
       type,
       (event) => {
         if (event.pointerType === "pen") {
-          unlockScrollForPen();
           clearHover();
         }
       },
       { capture: true, passive: true },
     );
   }
-  window.addEventListener("blur", unlockScrollForPen);
+  window.addEventListener("blur", cancelTouchPan);
 
-  // On iPadOS Safari, prevent Apple Pencil from scrolling, suppress 1-finger palm scrolling
-  // while the Pencil is actively hovering or Palm Lock is ON, and never mutate scrollTop/scrollLeft.
+  // On iPadOS Safari, #viewerContainer uses touch-action: none so UIKit never captures Apple Pencil
+  // into momentum scrolling. Direct-touch 1-finger panning + momentum runs here instead, and stops
+  // immediately whenever the Pencil hovers or touches down.
   const hasStylusTouch = (event) =>
     [...(event.changedTouches ?? []), ...(event.touches ?? [])].some((t) => t.touchType === "stylus");
-  const hasActiveStylusTouch = (event) =>
-    [...(event.touches ?? [])].some((t) => t.touchType === "stylus");
 
   container.addEventListener(
     "touchstart",
     (event) => {
       if (event.touches.length > 1) {
         cancelTouchHold();
+        cancelTouchPan();
       }
       if (event.target?.closest?.(UI_EXCLUDED)) {
         return;
       }
       if (event.touches.length === 1 && event.target?.closest?.(".pdf-handle")) {
+        cancelTouchPan();
         event.preventDefault();
         return;
       }
       if (hasStylusTouch(event)) {
         cancelTouchHold();
         cancelPinchSession();
-        lockScrollForPen();
+        cancelTouchPan();
         event.preventDefault();
+        return;
+      }
+      if (isWebTouchPan && event.touches.length === 1) {
+        stopTouchMomentum();
+        if (!isPalmLockEnabled() && !penHovering) {
+          const t = event.touches[0];
+          touchPan = {
+            id: t.identifier,
+            startX: t.clientX,
+            startY: t.clientY,
+            lastX: t.clientX,
+            lastY: t.clientY,
+            lastTime: performance.now(),
+            vx: 0,
+            vy: 0,
+            moved: false,
+          };
+        }
       }
     },
     { passive: false, capture: true },
@@ -308,12 +337,46 @@ export function setupPointer() {
         return;
       }
       if (hasStylusTouch(event)) {
-        lockScrollForPen();
+        cancelTouchPan();
         event.preventDefault();
         return;
       }
+      if (event.touches.length > 1) {
+        cancelTouchPan();
+        return;
+      }
       if (event.touches.length === 1 && (isPalmLockEnabled() || penHovering || gesture?.capture)) {
+        cancelTouchPan();
         event.preventDefault();
+        return;
+      }
+      if (isWebTouchPan && touchPan) {
+        if (event.touches.length !== 1) {
+          touchPan = null;
+          return;
+        }
+        const t = [...event.touches].find((item) => item.identifier === touchPan.id);
+        if (!t) {
+          touchPan = null;
+          return;
+        }
+        const now = performance.now();
+        const dx = t.clientX - touchPan.lastX;
+        const dy = t.clientY - touchPan.lastY;
+        const dt = Math.max(4, Math.min(50, now - touchPan.lastTime));
+        if (!touchPan.moved && Math.hypot(t.clientX - touchPan.startX, t.clientY - touchPan.startY) > 4) {
+          touchPan.moved = true;
+          cancelTouchHold();
+        }
+        if (touchPan.moved) {
+          container.scrollLeft -= dx;
+          container.scrollTop -= dy;
+          touchPan.vx = touchPan.vx * 0.45 + (dx / dt) * 0.55;
+          touchPan.vy = touchPan.vy * 0.45 + (dy / dt) * 0.55;
+          touchPan.lastX = t.clientX;
+          touchPan.lastY = t.clientY;
+          touchPan.lastTime = now;
+        }
       }
     },
     { passive: false, capture: true },
@@ -322,8 +385,24 @@ export function setupPointer() {
     container.addEventListener(
       type,
       (event) => {
-        if (!hasActiveStylusTouch(event)) {
-          unlockScrollForPen();
+        if (!isWebTouchPan || !touchPan) {
+          return;
+        }
+        const stillDown = [...(event.touches ?? [])].some((item) => item.identifier === touchPan.id);
+        if (stillDown) {
+          return;
+        }
+        const pan = touchPan;
+        touchPan = null;
+        if (
+          type === "touchend" &&
+          pan.moved &&
+          !gesture?.capture &&
+          !penHovering &&
+          performance.now() - pan.lastTime < 90 &&
+          Math.hypot(pan.vx, pan.vy) > 0.15
+        ) {
+          startTouchMomentum(pan.vx, pan.vy);
         }
       },
       { passive: true, capture: true },
@@ -375,8 +454,8 @@ export function setupPointer() {
       }
     } else {
       cancelTouchHold();
-      if (event.pointerType === "pen" && !event.target?.closest?.(UI_EXCLUDED)) {
-        lockScrollForPen();
+      if (event.pointerType === "pen") {
+        cancelTouchPan();
       }
     }
     // A press inside the text box being edited just moves its caret; anywhere else commits the box first.

@@ -504,17 +504,17 @@
   opacity: 0.52;
 }
 
-/* Native 1-finger momentum scrolling on iPad; 2-finger pinch is handled in GPU pinch.mjs */
+/* Direct-touch 1-finger panning + momentum is handled in pointer.mjs so Apple Pencil can never scroll #viewerContainer,
+   even immediately after a finger flick. 2-finger pinch is handled in GPU pinch.mjs. */
 #viewerContainer {
-  touch-action: pan-x pan-y;
+  touch-action: none;
+}
+
+#viewerContainer .pdf-textbox-editor {
+  touch-action: auto;
 }
 
 #viewerContainer.pdf-palm-lock {
-  touch-action: none !important;
-}
-
-#viewerContainer.pdf-pen-active {
-  overflow: hidden !important;
   touch-action: none !important;
 }
 
