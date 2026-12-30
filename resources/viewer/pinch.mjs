@@ -1,12 +1,9 @@
 /**
- * Smooth 120Hz GPU-composited two-finger pinch-to-zoom for iPad / touchscreens.
- * Intercepts two-finger pinches before pdf.js's per-frame reflow TouchManager runs,
- * animates `#viewer` using `translate3d(...) scale(...)`, and commits the final scale
- * once on finger lift with pixel-locked focal anchoring (0px jump).
- * macOS trackpad zoom is left completely untouched.
+ * Smooth pinch-to-zoom for both touchscreens (120Hz GPU-composited two-finger pinch)
+ * and macOS/desktop trackpads (continuous wheel pinch intercepting pdf.js's stepped fallback).
  */
 import { hideSelectionBar } from "./commands.mjs";
-import { pdfViewer } from "./core.mjs";
+import { pdfApp, pdfViewer } from "./core.mjs";
 
 const IGNORED_SELECTOR =
   ".pdf-pencil-bar, .pdf-pencil-width-pop, .pdf-pencil-image-pop, .ps-web-modal, #viewsManager, .pdf-menu-root, .pdf-dialog-backdrop";
@@ -133,7 +130,88 @@ export function findAnchorPage(viewerEl, clientX, clientY) {
   return bandClosest ?? closest;
 }
 
+export function computeTrackpadPinchScaleFactor(
+  currentScale,
+  deltaY,
+  unusedFactor = 1,
+  { minScale = MIN_SCALE, maxScale = MAX_SCALE } = {},
+) {
+  if (!Number.isFinite(deltaY) || deltaY === 0 || !(currentScale > 0)) {
+    return { scaleFactor: 1, unusedFactor, newScale: currentScale };
+  }
+  const clampedDelta = Math.max(-60, Math.min(60, deltaY));
+  const rawFactor = Math.exp(-clampedDelta / 100);
+  const target = clampScale(currentScale * rawFactor * unusedFactor, minScale, maxScale);
+  const newScale = Math.round(target * 100) / 100;
+  const atBound = target === minScale || target === maxScale;
+  const nextUnused = atBound || !(newScale > 0) ? 1 : target / newScale;
+  return { scaleFactor: newScale / currentScale, unusedFactor: nextUnused, newScale };
+}
+
+function setupTrackpadPinchZoom() {
+  let isCtrlKeyDown = false;
+  let unusedFactor = 1;
+  let lastPinchAt = 0;
+
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key === "Control") {
+        isCtrlKeyDown = true;
+      }
+    },
+    true,
+  );
+  window.addEventListener(
+    "keyup",
+    (event) => {
+      if (event.key === "Control") {
+        isCtrlKeyDown = false;
+      }
+    },
+    true,
+  );
+  window.addEventListener("blur", () => {
+    isCtrlKeyDown = false;
+  });
+
+  window.addEventListener(
+    "wheel",
+    (event) => {
+      if (!event.ctrlKey || isCtrlKeyDown || event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || event.deltaZ !== 0) {
+        return;
+      }
+      const container = document.getElementById("viewerContainer");
+      const app = pdfApp();
+      const viewer = pdfViewer();
+      if (!container || !viewer?.pdfDocument || viewer.isInPresentationMode || app?.overlayManager?.active || document.visibilityState === "hidden") {
+        return;
+      }
+      if (event.target instanceof Element && (!container.contains(event.target) || event.target.closest(IGNORED_SELECTOR))) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.deltaY === 0) {
+        return;
+      }
+      const now = performance.now();
+      if (now - lastPinchAt > 300) {
+        unusedFactor = 1;
+      }
+      const result = computeTrackpadPinchScaleFactor(viewer.currentScale || 1, event.deltaY, unusedFactor);
+      unusedFactor = result.unusedFactor;
+      lastPinchAt = now;
+      if (result.scaleFactor !== 1) {
+        app.updateZoom(null, result.scaleFactor, [event.clientX, event.clientY]);
+      }
+    },
+    { passive: false, capture: true },
+  );
+}
+
 export function setupPinchZoom() {
+  setupTrackpadPinchZoom();
   const isTouchCapable = "ontouchstart" in window || navigator.maxTouchPoints > 1;
   if (!isTouchCapable) {
     return;
