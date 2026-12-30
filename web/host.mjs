@@ -2002,7 +2002,9 @@ async function runPageCommandInner(command, args) {
   const snap = await requestSnapshot(true);
   let label = "Edit Pages";
   let transform;
-  let targetPage = snap?.viewState?.page || 1;
+  const currentViewPage = snap?.viewState?.page || 1;
+  let targetPage = currentViewPage;
+  let preserveSpot = false;
   let message = "";
   const page = Number(args?.[0]);
   switch (command) {
@@ -2059,7 +2061,8 @@ async function runPageCommandInner(command, args) {
       if (!Number.isInteger(page)) return;
       label = "Insert Blank Page";
       transform = (bytes) => perform("insert-before", bytes, page);
-      targetPage = page;
+      targetPage = currentViewPage >= page ? currentViewPage + 1 : currentViewPage;
+      preserveSpot = true;
       message = "Inserted blank page";
       break;
     }
@@ -2067,7 +2070,8 @@ async function runPageCommandInner(command, args) {
       if (!Number.isInteger(page)) return;
       label = "Insert Blank Page";
       transform = (bytes) => perform("insert-after", bytes, page);
-      targetPage = pageAfter("insert-after", page);
+      targetPage = currentViewPage > page ? currentViewPage + 1 : currentViewPage;
+      preserveSpot = true;
       message = "Inserted blank page";
       break;
     }
@@ -2078,7 +2082,15 @@ async function runPageCommandInner(command, args) {
       const count = Math.max(1, Math.min(50, Math.floor(Number(opts.count) || 1)));
       label = count > 1 ? `Insert ${count} Pages` : "Insert Page";
       transform = (bytes) => insertPageWithTemplate(bytes, page, position, { ...opts, count });
-      targetPage = position === "before" ? page : page + 1;
+      targetPage =
+        position === "before"
+          ? currentViewPage >= page
+            ? currentViewPage + count
+            : currentViewPage
+          : currentViewPage > page
+            ? currentViewPage + count
+            : currentViewPage;
+      preserveSpot = true;
       message = count > 1 ? `Added ${count} pages` : "Added page";
       break;
     }
@@ -2094,8 +2106,8 @@ async function runPageCommandInner(command, args) {
     const viewState = {
       page: targetPage,
       scale: validScale(snap?.viewState?.scale ?? entry?.scale) ?? "auto",
-      left: null,
-      top: null,
+      left: preserveSpot ? (snap?.viewState?.left ?? null) : null,
+      top: preserveSpot ? (snap?.viewState?.top ?? null) : null,
       scrollMode: validScrollMode(snap?.viewState?.scrollMode ?? entry?.scrollMode),
       spreadMode: validSpreadMode(snap?.viewState?.spreadMode ?? entry?.spreadMode),
     };
