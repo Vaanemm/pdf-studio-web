@@ -21,6 +21,7 @@ let lassoClipboard = null; // { items: Array<object>, width: number, height: num
 let lassoBar = null;
 let lassoBarFrame = 0;
 let lassoPasteEl = null;
+let lassoPasteState = null; // { page, pdfX, pdfY, clientX, clientY, scrollLeft, scrollTop, openedAt, pointerId }
 let lassoResizePreview = null; // { page, touchedIds: Set<string> }
 let lastPastePos = null; // { page, vx, vy } for offsetting repeated Cmd+V pastes
 
@@ -1118,16 +1119,55 @@ function queueLassoBar() {
   }
 }
 
+export const isLassoPastePromptRecent = () =>
+  Boolean(lassoPasteState && performance.now() - lassoPasteState.openedAt < 800);
+
+function placeLassoPastePrompt() {
+  if (!lassoPasteEl || !lassoPasteState) {
+    return;
+  }
+  const { page, pdfX, pdfY, clientX, clientY } = lassoPasteState;
+  let anchorX = clientX;
+  let anchorY = clientY;
+  const vp = baseViewport(page);
+  const ui = htmlLayer(page);
+  if (vp && ui && typeof pdfX === "number" && typeof pdfY === "number") {
+    const [fx, fy] = toFrac(vp, pdfX, pdfY);
+    const ur = ui.getBoundingClientRect();
+    anchorX = ur.left + fx * ur.width;
+    anchorY = ur.top + fy * ur.height;
+  }
+  const { width, height } = lassoPasteEl.getBoundingClientRect();
+  const pencilBar = document.querySelector(".pdf-pencil-bar")?.getBoundingClientRect();
+  const minTop = Math.max(12, pencilBar ? pencilBar.bottom + 8 : 56);
+  const left = Math.max(8, Math.min(anchorX - width / 2, window.innerWidth - width - 8));
+  const top = anchorY - height - 14 >= minTop ? anchorY - height - 14 : Math.min(window.innerHeight - height - 8, anchorY + 14);
+  Object.assign(lassoPasteEl.style, { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` });
+}
+
 export function hideLassoPastePrompt() {
   lassoPasteEl?.remove();
   lassoPasteEl = null;
+  lassoPasteState = null;
 }
 
-export function showLassoPastePrompt(page, pdfX, pdfY, clientX, clientY) {
+export function showLassoPastePrompt(page, pdfX, pdfY, clientX, clientY, { pointerId = null } = {}) {
   hideLassoPastePrompt();
   if (!hasLassoClipboard() || model.readOnlyReason()) {
     return;
   }
+  const scroller = document.getElementById("viewerContainer");
+  lassoPasteState = {
+    page,
+    pdfX,
+    pdfY,
+    clientX,
+    clientY,
+    scrollLeft: scroller?.scrollLeft ?? 0,
+    scrollTop: scroller?.scrollTop ?? 0,
+    openedAt: performance.now(),
+    pointerId,
+  };
   const btn = actionBtn(
     ICON.paste,
     "Paste",
@@ -1135,14 +1175,17 @@ export function showLassoPastePrompt(page, pdfX, pdfY, clientX, clientY) {
       hideLassoPastePrompt();
       pasteLassoAt(page, pdfX, pdfY);
     },
-    { text: "Paste" },
+    {
+      text: "Paste",
+      onpointerdown: (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      },
+    },
   );
   lassoPasteEl = h("div", { className: "pdf-actionbar pdf-lasso-paste", role: "toolbar", "aria-label": "Paste selection" }, btn);
   document.body.append(lassoPasteEl);
-  const { width, height } = lassoPasteEl.getBoundingClientRect();
-  const left = Math.max(8, Math.min(clientX - width / 2, window.innerWidth - width - 8));
-  const top = clientY - height - 14 >= 56 ? clientY - height - 14 : Math.min(window.innerHeight - height - 8, clientY + 14);
-  Object.assign(lassoPasteEl.style, { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` });
+  placeLassoPastePrompt();
 }
 
 // --- Initialization ----------------------------------------------------------------------
@@ -1190,18 +1233,27 @@ export function setupLasso() {
   onToolChange((tool) => {
     if (tool !== "lasso") {
       clearLassoLoop();
-      hideLassoPastePrompt();
       if (hasLassoSelection()) {
         clearLassoSelection();
       }
     }
   });
 
-  document.getElementById("viewerContainer")?.addEventListener("scroll", () => {
-    hideLassoPastePrompt();
+  const scroller = document.getElementById("viewerContainer");
+  scroller?.addEventListener("scroll", () => {
+    if (lassoPasteState) {
+      if (Math.hypot(scroller.scrollLeft - lassoPasteState.scrollLeft, scroller.scrollTop - lassoPasteState.scrollTop) > 40) {
+        hideLassoPastePrompt();
+      } else {
+        placeLassoPastePrompt();
+      }
+    }
     queueLassoBar();
   }, { passive: true });
-  window.addEventListener("resize", queueLassoBar);
+  window.addEventListener("resize", () => {
+    queueLassoBar();
+    placeLassoPastePrompt();
+  });
   window.addEventListener("blur", () => {
     if (lassoClipboard) {
       lassoClipboard.preferSystem = true;
@@ -1210,9 +1262,13 @@ export function setupLasso() {
   document.addEventListener(
     "pointerdown",
     (event) => {
-      if (lassoPasteEl && !lassoPasteEl.contains(event.target)) {
-        hideLassoPastePrompt();
+      if (!lassoPasteEl || lassoPasteEl.contains(event.target)) {
+        return;
       }
+      if (lassoPasteState && (event.pointerId === lassoPasteState.pointerId || performance.now() - lassoPasteState.openedAt < 80)) {
+        return;
+      }
+      hideLassoPastePrompt();
     },
     true,
   );
