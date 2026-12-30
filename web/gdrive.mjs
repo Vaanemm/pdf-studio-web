@@ -449,6 +449,129 @@ export async function uploadSidecar(parentId, pdfName, payload, { sidecarId = nu
   return resp.json();
 }
 
+function dataUrlToBlob(dataUrl) {
+  const m = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/u.exec(dataUrl);
+  if (!m) {
+    return null;
+  }
+  const binary = atob(m[2]);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: m[1] });
+}
+
+function bytesToDataUrl(bytes, mime) {
+  const CHUNK = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return `data:${mime};base64,${btoa(binary)}`;
+}
+
+export async function uploadSidecarAsset(parentId, assetName, dataUrl, { interactive = false } = {}) {
+  const blob = dataUrlToBlob(dataUrl);
+  if (!parentId || !assetName || !blob) {
+    return null;
+  }
+  const folderId = await ensureSidecarFolder(parentId, { interactive });
+  const existing = await findChildByName(folderId, assetName, null, { interactive });
+  if (existing?.id) {
+    return { id: existing.id, name: assetName };
+  }
+  const boundary = `pdfstudio_asset_${Date.now().toString(16)}`;
+  const metadata = JSON.stringify({
+    name: assetName,
+    parents: [folderId],
+    mimeType: blob.type || "image/png",
+  });
+  const headerPart =
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${metadata}\r\n` +
+    `--${boundary}\r\n` +
+    `Content-Type: ${blob.type || "image/png"}\r\n\r\n`;
+  const footerPart = `\r\n--${boundary}--`;
+  const body = new Blob([headerPart, blob, footerPart]);
+  const createUrl =
+    "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name";
+  const resp = await driveFetch(
+    createUrl,
+    {
+      method: "POST",
+      headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
+      body,
+    },
+    { interactive, timeoutMs: TRANSFER_TIMEOUT_MS },
+  );
+  return resp.json();
+}
+
+export async function downloadSidecarAsset(parentId, assetName, { interactive = false } = {}) {
+  if (!parentId || !assetName) {
+    return null;
+  }
+  let folderId = sidecarFolderCache.get(parentId);
+  if (!folderId) {
+    const folder = await findChildByName(
+      parentId,
+      SIDECAR_DIR,
+      "application/vnd.google-apps.folder",
+      { interactive },
+    );
+    if (!folder?.id) {
+      return null;
+    }
+    folderId = folder.id;
+    sidecarFolderCache.set(parentId, folderId);
+  }
+  const file = await findChildByName(folderId, assetName, null, { interactive });
+  if (!file?.id) {
+    return null;
+  }
+  const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}?alt=media&supportsAllDrives=true`;
+  const resp = await driveFetch(url, {}, { interactive, timeoutMs: TRANSFER_TIMEOUT_MS });
+  const bytes = new Uint8Array(await resp.arrayBuffer());
+  const mime = assetName.endsWith(".jpg") || assetName.endsWith(".jpeg") ? "image/jpeg" : "image/png";
+  return bytesToDataUrl(bytes, mime);
+}
+
+export async function deleteSidecarAsset(parentId, assetName, { interactive = false } = {}) {
+  if (!parentId || !assetName) {
+    return false;
+  }
+  let folderId = sidecarFolderCache.get(parentId);
+  if (!folderId) {
+    const folder = await findChildByName(
+      parentId,
+      SIDECAR_DIR,
+      "application/vnd.google-apps.folder",
+      { interactive },
+    );
+    if (!folder?.id) {
+      return false;
+    }
+    folderId = folder.id;
+    sidecarFolderCache.set(parentId, folderId);
+  }
+  const file = await findChildByName(folderId, assetName, null, { interactive });
+  if (!file?.id) {
+    return false;
+  }
+  try {
+    const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}?supportsAllDrives=true`;
+    await driveFetch(url, { method: "DELETE" }, { interactive, timeoutMs: META_TIMEOUT_MS });
+    return true;
+  } catch (err) {
+    if (String(err?.message || "").includes("(404)")) {
+      return false;
+    }
+    throw err;
+  }
+}
+
 export async function downloadFile(fileId, { interactive = true } = {}) {
   const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
   return withOneRetry(async () => {

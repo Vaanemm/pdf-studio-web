@@ -77,6 +77,8 @@ function mergeDraft(file, draft) {
     "sidecarDriveModifiedTime",
     "unbaked",
     "pdfBytesDirty",
+    "bakedImageIds",
+    "uploadedImageAssets",
     "dirty",
     "updatedAt",
   ]) {
