@@ -272,18 +272,14 @@ function start() {
       requestAnimationFrame(() => centerCurrentPage({ verticalIfFit: presetValue === "page-fit" }));
     }
   });
-  // On iPad/web, preserve horizontal overscroll pan across pages in continuous scroll mode.
+  // Preserve horizontal pan across pages in continuous scroll mode; only center in Single Page mode when the page fits horizontally.
   bus.on("pagechanging", ({ pageNumber }) => {
     const view = pdfViewer()?.getPageView(pageNumber - 1);
     if (view?.div) {
       attachLayers(view);
     }
-    if (!restoringView) {
-      if (!globalThis.__PDF_STUDIO_WEB__) {
-        requestAnimationFrame(() => centerCurrentPage());
-      } else if (pdfViewer()?.scrollMode === 3 && view?.div && viewerEl && view.div.clientWidth <= viewerEl.clientWidth) {
-        requestAnimationFrame(() => centerCurrentPage({ verticalIfFit: true }));
-      }
+    if (!restoringView && pdfViewer()?.scrollMode === 3 && view?.div && viewerEl && view.div.clientWidth <= viewerEl.clientWidth) {
+      requestAnimationFrame(() => centerCurrentPage({ verticalIfFit: true }));
     }
   });
   // Scroll and spread modes are tracked per file in view-state rather than as a global preference.
