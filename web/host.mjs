@@ -543,8 +543,8 @@ function buildCachedRecord(doc, overrides = {}) {
     pageCount: doc.pageCount ?? null,
     bytes: doc.state.baseBytes,
     viewBytes: doc.state.viewBytes,
-    annotations: cloneAnnotations(doc.state.annotations),
-    baseAnnotations: Array.isArray(doc.baseAnnotations) ? cloneAnnotations(doc.baseAnnotations) : null,
+    annotations: doc.state.annotations,
+    baseAnnotations: Array.isArray(doc.baseAnnotations) ? doc.baseAnnotations : null,
     sidecarId: doc.sidecarId ?? null,
     sidecarUpdatedAt: doc.sidecarUpdatedAt ?? null,
     sidecarDriveModifiedTime: doc.sidecarDriveModifiedTime ?? null,
@@ -558,8 +558,8 @@ function buildCachedRecord(doc, overrides = {}) {
 function buildDraftRecord(doc, overrides = {}) {
   return {
     id: doc.id,
-    annotations: cloneAnnotations(doc.state.annotations),
-    baseAnnotations: Array.isArray(doc.baseAnnotations) ? cloneAnnotations(doc.baseAnnotations) : null,
+    annotations: doc.state.annotations,
+    baseAnnotations: Array.isArray(doc.baseAnnotations) ? doc.baseAnnotations : null,
     parentId: doc.parentId ?? null,
     pageCount: doc.pageCount ?? null,
     sidecarId: doc.sidecarId ?? null,
@@ -627,7 +627,7 @@ function autosaveDriveSidecar(filePath) {
       return false;
     }
     const targetRev = doc.revision;
-    const localAnnotations = cloneAnnotations(doc.state.annotations);
+    const localAnnotations = [...doc.state.annotations];
     syncingNow = true;
     emitSyncState();
     try {
@@ -760,9 +760,15 @@ function scheduleDocAutosave(filePath, { immediate = false } = {}) {
       }
     }, delayMs);
 
-  const entry = {
-    localTimer: setTimeout(() => {
+  const scheduleLocal = (delayMs) =>
+    setTimeout(() => {
       const current = autosaveTimers.get(filePath);
+      if (activePointerCount > 0) {
+        if (current) {
+          current.localTimer = scheduleLocal(2000);
+        }
+        return;
+      }
       if (current) {
         current.localTimer = null;
         if (!current.driveTimer && !current.bakeTimer) {
@@ -777,19 +783,29 @@ function scheduleDocAutosave(filePath, { immediate = false } = {}) {
       } else {
         emitSyncState();
       }
-    }, IPAD_LOCAL_AUTOSAVE_MS),
-    driveTimer: canDriveSidecar
-      ? setTimeout(() => {
-          const current = autosaveTimers.get(filePath);
-          if (current) {
-            current.driveTimer = null;
-            if (!current.localTimer && !current.bakeTimer) {
-              autosaveTimers.delete(filePath);
-            }
-          }
-          void autosaveDriveSidecar(filePath).finally(() => emitSyncState());
-        }, IPAD_DRIVE_AUTOSAVE_MS)
-      : null,
+    }, delayMs);
+
+  const scheduleDrive = (delayMs) =>
+    setTimeout(() => {
+      const current = autosaveTimers.get(filePath);
+      if (activePointerCount > 0) {
+        if (current) {
+          current.driveTimer = scheduleDrive(2000);
+        }
+        return;
+      }
+      if (current) {
+        current.driveTimer = null;
+        if (!current.localTimer && !current.bakeTimer) {
+          autosaveTimers.delete(filePath);
+        }
+      }
+      void autosaveDriveSidecar(filePath).finally(() => emitSyncState());
+    }, delayMs);
+
+  const entry = {
+    localTimer: scheduleLocal(IPAD_LOCAL_AUTOSAVE_MS),
+    driveTimer: canDriveSidecar ? scheduleDrive(IPAD_DRIVE_AUTOSAVE_MS) : null,
     bakeTimer: canDriveBake ? scheduleBake(IPAD_PDF_AUTOBAKE_MS) : null,
   };
   autosaveTimers.set(filePath, entry);

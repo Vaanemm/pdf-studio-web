@@ -249,17 +249,43 @@ export async function insertPicture(point) {
   model.select(picture.id);
 }
 
-/** PNGs and JPEGs that fit MAX_PICTURE_SIDE are kept as they are; anything else is redrawn (and shrunk) on a canvas. */
+function imageHasAlpha(img) {
+  try {
+    const sample = document.createElement("canvas");
+    sample.width = 64;
+    sample.height = 64;
+    const ctx = sample.getContext("2d");
+    ctx.drawImage(img, 0, 0, 64, 64);
+    const { data } = ctx.getImageData(0, 0, 64, 64);
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] < 250) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** PNGs and JPEGs that fit maxSide (and size budget on iPad) are kept as they are; oversized opaque PNGs become crisp JPEGs. */
 async function readPictureDataUrl(url, mime = "image/png") {
   const img = new Image();
   img.src = url;
   await img.decode();
-  const scale = Math.min(1, MAX_PICTURE_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
-  if (scale === 1 && /^data:image\/(png|jpeg);/u.test(url)) {
+  const isWeb = Boolean(globalThis.__PDF_STUDIO_WEB__);
+  const maxSide = isWeb ? 1600 : MAX_PICTURE_SIDE;
+  const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+  const oversizedPng = isWeb && mime !== "image/jpeg" && !url.startsWith("data:image/jpeg;") && url.length > 400_000;
+  if (scale === 1 && !oversizedPng && /^data:image\/(png|jpeg);/u.test(url)) {
     return { url, width: img.naturalWidth, height: img.naturalHeight };
   }
   const canvas = scaledCanvas(img, scale);
-  return { url: canvas.toDataURL(mime === "image/jpeg" ? "image/jpeg" : "image/png", 0.9), width: canvas.width, height: canvas.height };
+  const outMime =
+    mime === "image/jpeg" || (oversizedPng && !imageHasAlpha(img))
+      ? "image/jpeg"
+      : "image/png";
+  return { url: canvas.toDataURL(outMime, 0.88), width: canvas.width, height: canvas.height };
 }
 
 async function readPicture(file) {

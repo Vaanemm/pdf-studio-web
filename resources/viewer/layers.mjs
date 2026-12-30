@@ -307,8 +307,49 @@ function verticalLetters(a, unit) {
   });
 }
 
+const blobUrlCache = new Map();
+
+/** Convert base64 data: URLs to cached blob: URLs for <img> rendering so Safari doesn't re-parse multi-MB strings. */
+function imageSrcFor(src) {
+  if (typeof src !== "string" || !src.startsWith("data:")) {
+    return src ?? "";
+  }
+  const cached = blobUrlCache.get(src);
+  if (cached) {
+    return cached;
+  }
+  try {
+    const comma = src.indexOf(",");
+    if (comma === -1) {
+      return src;
+    }
+    const header = src.slice(5, comma);
+    if (!header.includes(";base64")) {
+      return src;
+    }
+    const mime = header.split(";")[0] || "image/png";
+    const binary = atob(src.slice(comma + 1));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    blobUrlCache.set(src, url);
+    return url;
+  } catch {
+    return src;
+  }
+}
+
 function drawImage(a, viewport) {
-  const node = h("img", { className: "pdf-image", src: a.image ?? "", alt: "", draggable: false, dataset: { id: a.id } });
+  const node = h("img", {
+    className: "pdf-image",
+    src: imageSrcFor(a.image),
+    alt: "",
+    draggable: false,
+    decoding: "async",
+    dataset: { id: a.id },
+  });
   placeHtmlBox(node, a.rect, viewport);
   node.style.opacity = String(a.opacity ?? 1);
   return node;
@@ -458,6 +499,8 @@ export function attachLayers(view) {
     draw: svg("svg", { class: "pdf-draw-layer", preserveAspectRatio: "none" }),
     draft: svg("svg", { class: "pdf-draft-layer", preserveAspectRatio: "none" }),
     ui: h("div", { className: "pdf-ui-layer", dataset: { page: String(index) } }),
+    imageNodes: new Map(),
+    svgCache: new Map(),
     viewportKey: null,
     observer: new MutationObserver(() => {
       mount(layers);
@@ -471,8 +514,10 @@ export function attachLayers(view) {
 }
 
 export function clearLayers() {
-  for (const { observer, image, markup, draw, draft, ui } of pageLayers.values()) {
+  for (const { observer, image, markup, draw, draft, ui, imageNodes, svgCache } of pageLayers.values()) {
     observer.disconnect();
+    imageNodes.clear();
+    svgCache.clear();
     [image, markup, draw, draft, ui].forEach((layer) => layer.remove());
   }
   pageLayers.clear();
@@ -564,6 +609,8 @@ export function redraw(index) {
   const editor = layers.ui.querySelector(":scope > .pdf-textbox-editor");
   if (!viewport) {
     layers.viewportKey = null;
+    layers.imageNodes.clear();
+    layers.svgCache.clear();
     layers.image.replaceChildren();
     layers.markup.replaceChildren();
     layers.draw.replaceChildren();
@@ -575,8 +622,12 @@ export function redraw(index) {
     }
     return;
   }
-  layers.viewportKey = viewportKey(viewport);
-  layers.image.replaceChildren();
+  const nextViewportKey = viewportKey(viewport);
+  const sameViewport = layers.viewportKey === nextViewportKey;
+  layers.viewportKey = nextViewportKey;
+  if (!sameViewport) {
+    layers.svgCache.clear();
+  }
   for (const layer of [layers.markup, layers.draw]) {
     layer.setAttribute("viewBox", `0 0 ${viewport.width} ${viewport.height}`);
     layer.setAttribute("width", String(viewport.width));
@@ -591,24 +642,56 @@ export function redraw(index) {
   const addHtml = (...nodes) => nodes.forEach((node) => layers.ui.insertBefore(node, editor));
   const editingId = editor?.dataset.id;
   const selected = model.selectedId();
+  const seenImageIds = new Set();
+  const nextSvgCache = new Map();
   for (const a of model.threads().filter((item) => item.page === index).map(withPreview)) {
     const drawer = DRAWERS[a.kind];
     if (drawer && a.id !== editingId) {
       const [layerKey, paint] = drawer;
-      const node = paint(a, viewport);
-      if (layerKey === "ui") {
+      if (layerKey === "image") {
+        seenImageIds.add(a.id);
+        const rectKey = a.rect.join(",");
+        const opacity = String(a.opacity ?? 1);
+        const cached = layers.imageNodes.get(a.id);
+        if (cached && cached.src === a.image && cached.node.parentNode === layers.image) {
+          if (!sameViewport || cached.rectKey !== rectKey) {
+            placeHtmlBox(cached.node, a.rect, viewport);
+            cached.rectKey = rectKey;
+          }
+          if (cached.opacity !== opacity) {
+            cached.node.style.opacity = opacity;
+            cached.opacity = opacity;
+          }
+        } else {
+          cached?.node?.remove();
+          const node = drawImage(a, viewport);
+          layers.image.append(node);
+          layers.imageNodes.set(a.id, { node, src: a.image, rectKey, opacity });
+        }
+      } else if (layerKey === "ui") {
+        const node = paint(a, viewport);
         addHtml(node);
+        if (a.kind === "note") {
+          addNoteBadge(node, a, a.id === selected);
+        }
       } else {
+        const cached = sameViewport ? layers.svgCache.get(a.id) : null;
+        const node = cached && cached.ann === a ? cached.node : paint(a, viewport);
         layers[layerKey].append(node);
-      }
-      if (a.kind === "note") {
-        addNoteBadge(node, a, a.id === selected);
+        nextSvgCache.set(a.id, { ann: a, node });
       }
     }
     if (a.id === selected || a.id === hoveredId) {
       addHtml(...frameNodes(a, viewport, a.id === selected));
     }
   }
+  for (const [id, cached] of layers.imageNodes) {
+    if (!seenImageIds.has(id)) {
+      cached.node.remove();
+      layers.imageNodes.delete(id);
+    }
+  }
+  layers.svgCache = nextSvgCache;
   renderDraftsInto(layers, viewport, index, addHtml);
   for (const renderOverlay of overlayRenderers) {
     renderOverlay(index, viewport, layers, addHtml);
