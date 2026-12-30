@@ -107,6 +107,9 @@ export function setupToolbar() {
       refresh();
     }
   });
+  for (const eventName of ["documentinit", "pagesinit", "pagesloaded"]) {
+    pdfApp().eventBus.on(eventName, refresh);
+  }
   refresh();
 }
 
