@@ -88,6 +88,7 @@ function invalidateTile() {
 
 function clearClonedLayers() {
   if (clonedLayers) {
+    clonedLayers.image?.remove();
     clonedLayers.markup?.remove();
     clonedLayers.draw?.remove();
     clonedLayers.ui?.remove();
@@ -102,7 +103,7 @@ function hideClonedLayers() {
   if (!clonedLayers) {
     return;
   }
-  for (const el of [clonedLayers.markup, clonedLayers.draw, clonedLayers.ui]) {
+  for (const el of [clonedLayers.image, clonedLayers.markup, clonedLayers.draw, clonedLayers.ui]) {
     if (el) {
       el.hidden = true;
     }
@@ -139,15 +140,16 @@ function cloneLayer(pageDiv, selector, isUi = false) {
 function syncClonedLayers(pageIndex, pageDiv, layoutW, layoutH, tx, ty) {
   if (pageIndex !== clonedPageIndex || annotationsDirty) {
     clearClonedLayers();
+    const image = cloneLayer(pageDiv, ".pdf-image-layer");
     const markup = cloneLayer(pageDiv, ".pdf-markup-layer");
     const draw = cloneLayer(pageDiv, ".pdf-draw-layer");
     const ui = cloneLayer(pageDiv, ".pdf-ui-layer", true);
-    for (const el of [markup, draw, ui]) {
+    for (const el of [image, markup, draw, ui]) {
       if (el) {
         lens.insertBefore(el, badge);
       }
     }
-    clonedLayers = { markup, draw, ui };
+    clonedLayers = { image, markup, draw, ui };
     clonedPageIndex = pageIndex;
     annotationsDirty = false;
   }
@@ -157,7 +159,7 @@ function syncClonedLayers(pageIndex, pageDiv, layoutW, layoutH, tx, ty) {
     lastLayoutH = layoutH;
   }
   const transform = `translate3d(${tx}px, ${ty}px, 0)`;
-  for (const el of [clonedLayers.markup, clonedLayers.draw, clonedLayers.ui]) {
+  for (const el of [clonedLayers.image, clonedLayers.markup, clonedLayers.draw, clonedLayers.ui]) {
     if (!el) {
       continue;
     }

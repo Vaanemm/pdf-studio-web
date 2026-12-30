@@ -338,14 +338,14 @@ const DRAWERS = {
   square: ["draw", drawShape],
   circle: ["draw", drawShape],
   freetext: ["ui", drawTextBox],
-  image: ["ui", drawImage],
+  image: ["image", drawImage],
   note: ["ui", drawNote],
 };
 
 // --- Hit testing -----------------------------------------------------------------------
 
-/** Which hit wins where several overlap (ties: the newest). Text boxes are see-through, so drawings beat them. */
-const STACK_RANKS = { image: 4, ink: 3, line: 3, square: 3, circle: 3, freetext: 2, other: 1 };
+/** Which hit wins where several overlap (ties: the newest). Drawings beat text boxes, and pasted images sit underneath. */
+const STACK_RANKS = { ink: 4, line: 4, square: 4, circle: 4, freetext: 3, image: 2, other: 1 };
 export const stackRank = (a) => STACK_RANKS[a.kind] ?? 0;
 
 /** Whether the PDF point (x, y) picks an annotation, with `tolerance` PDF units of slack. */
@@ -429,14 +429,15 @@ function syncViewport(index, layers, view = pageView(index)) {
   }
 }
 
-function mount({ div, markup, draw, draft, ui }) {
+function mount({ div, image, markup, draw, draft, ui }) {
   if (
     div.lastElementChild !== ui ||
     draft.nextElementSibling !== ui ||
     draw.nextElementSibling !== draft ||
-    markup.nextElementSibling !== draw
+    markup.nextElementSibling !== draw ||
+    image.nextElementSibling !== markup
   ) {
-    div.append(markup, draw, draft, ui);
+    div.append(image, markup, draw, draft, ui);
   }
 }
 
@@ -452,6 +453,7 @@ export function attachLayers(view) {
   known?.observer.disconnect();
   const layers = {
     div: view.div,
+    image: h("div", { className: "pdf-image-layer", dataset: { page: String(index) } }),
     markup: svg("svg", { class: "pdf-markup-layer", preserveAspectRatio: "none" }),
     draw: svg("svg", { class: "pdf-draw-layer", preserveAspectRatio: "none" }),
     draft: svg("svg", { class: "pdf-draft-layer", preserveAspectRatio: "none" }),
@@ -469,9 +471,9 @@ export function attachLayers(view) {
 }
 
 export function clearLayers() {
-  for (const { observer, markup, draw, draft, ui } of pageLayers.values()) {
+  for (const { observer, image, markup, draw, draft, ui } of pageLayers.values()) {
     observer.disconnect();
-    [markup, draw, draft, ui].forEach((layer) => layer.remove());
+    [image, markup, draw, draft, ui].forEach((layer) => layer.remove());
   }
   pageLayers.clear();
   livePatches.clear();
@@ -562,6 +564,7 @@ export function redraw(index) {
   const editor = layers.ui.querySelector(":scope > .pdf-textbox-editor");
   if (!viewport) {
     layers.viewportKey = null;
+    layers.image.replaceChildren();
     layers.markup.replaceChildren();
     layers.draw.replaceChildren();
     layers.draft.replaceChildren();
@@ -573,6 +576,7 @@ export function redraw(index) {
     return;
   }
   layers.viewportKey = viewportKey(viewport);
+  layers.image.replaceChildren();
   for (const layer of [layers.markup, layers.draw]) {
     layer.setAttribute("viewBox", `0 0 ${viewport.width} ${viewport.height}`);
     layer.setAttribute("width", String(viewport.width));
