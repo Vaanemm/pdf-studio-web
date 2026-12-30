@@ -250,6 +250,7 @@ export const ICON = {
   refresh: svgIcon(outline("M13.5 8a5.5 5.5 0 1 1-1.4-3.7") + outline("M12.5 2v2.8H9.7")),
   syncSpinner: svgIcon(`<circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.22"/>` + outline("M8 2.5A5.5 5.5 0 0 1 13.5 8", 1.6)),
   synced: svgIcon(`<circle cx="8" cy="8" r="5.8" fill="none" stroke="currentColor" stroke-width="1.4"/>` + outline("M5.3 8.2l1.9 1.9 3.6-3.8", 1.5)),
+  syncAlert: svgIcon(`<circle cx="8" cy="8" r="5.8" fill="none" stroke="currentColor" stroke-width="1.4"/>` + outline("M8 4.9v3.5", 1.6) + `<circle cx="8" cy="11.1" r="0.85" fill="currentColor"/>`),
   save: svgIcon(outline("M3 2.5h8l2.5 2.5v8.5H3Z") + outline("M5.5 2.5v3.5h4.5V2.5") + outline("M5 13.5V9.5h6v4")),
   line: svgIcon(outline("M2.5 13.5 13.5 2.5")),
   arrow: svgIcon(outline("M2.5 13.5 13.5 2.5M7.5 2.5h6v6")),

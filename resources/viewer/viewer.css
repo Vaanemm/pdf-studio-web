@@ -882,8 +882,8 @@ body.pdf-studio-minimal .pdf-pencil-bar {
   color: light-dark(#1a9e43, #30d158);
 }
 
-.pdf-pencil-sync-status[data-state="local"] > svg {
-  color: light-dark(#8e8e93, #98989d);
+.pdf-pencil-sync-status[data-state="unsynced"] > svg {
+  color: light-dark(#d97706, #ff9f0a);
 }
 
 @keyframes pdf-spin {

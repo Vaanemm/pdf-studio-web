@@ -7,7 +7,7 @@
 import * as model from "./annotations.mjs";
 import { ICON, PALETTES, h, hostCommand, iconNode, pref, setPref } from "./core.mjs";
 import { pasteImageBlob, pickPicture } from "./insert.mjs";
-import { hasLassoSelection, lassoSelectionStyle, onLassoChange, recolorLassoSelection, setLassoSelectionWidth } from "./lasso.mjs";
+import { hasLassoSelection, lassoSelectionStyle, onLassoChange, recolorLassoSelection, selectSingleForLasso, setLassoSelectionWidth } from "./lasso.mjs";
 import { ERASER_SIZES, activeTool, chooseTool, eraserSize, onToolChange, setEraserSize, setToolStyle, toolStyle } from "./tools.mjs";
 
 const PENCIL_TOOLS = [
@@ -40,7 +40,7 @@ let lastWritingTool = pref("pencilWritingTool", "ink");
 if (!["ink", "shape", "highlight", "marker"].includes(lastWritingTool)) {
   lastWritingTool = "ink";
 }
-let syncState = { dirty: false, offline: !navigator.onLine, syncing: false, pendingSync: false, remoteUpdate: false, isDrive: false, unbaked: false, baking: false };
+let syncState = { dirty: false, offline: !navigator.onLine, authExpired: false, syncing: false, pendingSync: false, remoteUpdate: false, isDrive: false, unbaked: false, baking: false };
 let palmLock = Boolean(pref("palmLock", false));
 
 export const isPalmLockEnabled = () => palmLock;
@@ -176,7 +176,11 @@ function toggleImagePopover() {
             }
             const ok = await pasteImageBlob(blob);
             if (ok) {
-              chooseTool("select");
+              const pastedId = model.selectedId();
+              chooseTool("lasso");
+              if (pastedId) {
+                selectSingleForLasso(pastedId);
+              }
               window.dispatchEvent(new CustomEvent("ps:toast", { detail: { message: "Pasted image from clipboard" } }));
             } else {
               window.dispatchEvent(new CustomEvent("ps:toast", { detail: { message: "Could not paste image" } }));
@@ -397,7 +401,8 @@ function mountBar() {
   barEl = h("div", { className: "pdf-pencil-bar", role: "toolbar", "aria-label": "Apple Pencil tools" });
   const toolButtons = new Map();
 
-  for (const [name, label, icon] of PENCIL_TOOLS) {
+  const toolsToShow = globalThis.__PDF_STUDIO_WEB__ ? PENCIL_TOOLS.filter(([name]) => name !== "select") : PENCIL_TOOLS;
+  for (const [name, label, icon] of toolsToShow) {
     const btn = iconNode("button", icon, {
       type: "button",
       className: "pdf-pencil-btn",
@@ -578,10 +583,16 @@ function mountBar() {
       onclick: () => {
         const isBusy = Boolean(syncState.syncing || syncState.baking || syncState.pendingSync);
         if (isBusy) return;
-        if (syncState.remoteUpdate && syncState.isDrive) {
+        if (syncState.dirty) {
+          if (syncState.offline) {
+            window.dispatchEvent(
+              new CustomEvent("ps:toast", { detail: { message: "Offline — changes are saved locally and will sync when back online" } }),
+            );
+          } else if (syncState.isDrive) {
+            window.pdfStudio?.invoke("shell:save-active");
+          }
+        } else if (syncState.remoteUpdate && syncState.isDrive) {
           window.pdfStudio?.invoke("shell:refresh-drive");
-        } else if (syncState.dirty && !syncState.offline && syncState.isDrive) {
-          window.pdfStudio?.invoke("shell:save-active");
         }
       },
     });
@@ -764,10 +775,12 @@ function refreshBar() {
 
   if (barEl._syncStatusEl) {
     const isBusy = Boolean(syncState.syncing || syncState.baking || syncState.pendingSync);
-    const state = isBusy ? "syncing" : syncState.dirty ? "local" : "synced";
+    const needsSync = !isBusy && Boolean(syncState.dirty);
+    const state = isBusy ? "syncing" : needsSync ? "unsynced" : "synced";
     if (barEl._syncStatusEl.dataset.state !== state) {
       barEl._syncStatusEl.dataset.state = state;
-      barEl._syncStatusEl.innerHTML = state === "syncing" ? ICON.syncSpinner : ICON.synced;
+      barEl._syncStatusEl.innerHTML =
+        state === "syncing" ? ICON.syncSpinner : state === "unsynced" ? ICON.syncAlert : ICON.synced;
       barEl._syncStatusEl.append(barEl._syncStatusEl._dot);
     }
     barEl._syncStatusEl.dataset.update = !isBusy && syncState.remoteUpdate ? "available" : "";
@@ -775,10 +788,12 @@ function refreshBar() {
       ? syncState.baking
         ? "Saving to PDF…"
         : "Syncing…"
-      : state === "local"
+      : state === "unsynced"
         ? syncState.offline
           ? "Saved offline — will sync when online"
-          : "Saved locally — tap to sync to Google Drive"
+          : syncState.authExpired
+            ? "Drive session expired — tap to reconnect & sync"
+            : "Not synced to Drive — tap to sync now"
         : syncState.remoteUpdate
           ? "Synced (newer version on Drive — tap to refresh)"
           : syncState.isDrive
@@ -792,7 +807,14 @@ function refreshBar() {
 export function setupPencilUi() {
   ensureOpaquePen();
   applyPalmLockClass();
+  if (globalThis.__PDF_STUDIO_WEB__ && activeTool() === "select") {
+    chooseTool(lastPencilTool);
+  }
   onToolChange((tool) => {
+    if (globalThis.__PDF_STUDIO_WEB__ && tool === "select") {
+      chooseTool(lastPencilTool);
+      return;
+    }
     if (tool === "ink" || tool === "shape" || tool === "highlight" || tool === "marker") {
       lastWritingTool = tool;
     }

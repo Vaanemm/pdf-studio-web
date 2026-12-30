@@ -10,7 +10,7 @@ import * as model from "./annotations.mjs";
 import { cardId, closeCard, flushCard, hidePeek, setupCard } from "./card.mjs";
 import { config, h, hostCommand, isTextInput, pdfApp, pdfViewer, pref, reportError, setPref, toHost } from "./core.mjs";
 import { askSignature, commitTextBox, pasteClipboardPicture, pasteImageBlob, pickClipboardPicture, pickPicture, storedSignature } from "./insert.mjs";
-import { clearLassoSelection, copyLassoSelection, copySingleAnnotation, cutLassoSelection, cutSingleAnnotation, deleteLassoSelection, duplicateLassoSelection, hasLassoClipboard, hasLassoSelection, pasteLassoClipboard, prefersSystemClipboardForPaste, setupLasso } from "./lasso.mjs";
+import { clearLassoSelection, copyLassoSelection, copySingleAnnotation, cutLassoSelection, cutSingleAnnotation, deleteLassoSelection, duplicateLassoSelection, hasLassoClipboard, hasLassoSelection, pasteLassoClipboard, prefersSystemClipboardForPaste, selectSingleForLasso, setupLasso } from "./lasso.mjs";
 import { TEXT_LAYER_FONTS, attachAllLayers, attachLayers, clearLayers, installFonts, redrawAll, syncAllLayers } from "./layers.mjs";
 import { adjustMagnifierZoom, closeMagnifier, magnifierOpen, setupMagnifier, toggleMagnifier } from "./magnifier.mjs";
 import { setupPencilUi } from "./pencil.mjs";
@@ -177,6 +177,13 @@ function start() {
       pasteImageBlob(clipFiles[0])
         .then((pasted) => {
           if (pasted) {
+            if (globalThis.__PDF_STUDIO_WEB__) {
+              const pastedId = model.selectedId();
+              chooseTool("lasso");
+              if (pastedId) {
+                selectSingleForLasso(pastedId);
+              }
+            }
             window.dispatchEvent(new CustomEvent("ps:toast", { detail: { message: "Pasted image from clipboard" } }));
           }
         })
@@ -187,6 +194,13 @@ function start() {
     }
     pasteClipboardPicture().then((pasted) => {
       if (pasted) {
+        if (globalThis.__PDF_STUDIO_WEB__) {
+          const pastedId = model.selectedId();
+          chooseTool("lasso");
+          if (pastedId) {
+            selectSingleForLasso(pastedId);
+          }
+        }
         window.dispatchEvent(new CustomEvent("ps:toast", { detail: { message: "Pasted image from clipboard" } }));
       } else if (hasLassoClipboard() && !model.readOnlyReason()) {
         pasteLassoClipboard();

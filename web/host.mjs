@@ -325,6 +325,9 @@ class BrowserPdfDoc {
     this.state = next;
     this.revision += 1;
     this.dirty = true;
+    if (this.source === "gdrive") {
+      this.unbaked = true;
+    }
     emitSyncState();
     return { needsFullReload: (prev.formData ?? null) !== (next.formData ?? null) || prev.viewBytes !== next.viewBytes };
   }
@@ -379,6 +382,9 @@ class BrowserPdfDoc {
     this.state = entry.state;
     this.revision += 1;
     this.dirty = true;
+    if (this.source === "gdrive") {
+      this.unbaked = true;
+    }
     emitSyncState();
     return {
       label: entry.label,
@@ -395,6 +401,9 @@ class BrowserPdfDoc {
     this.state = entry.state;
     this.revision += 1;
     this.dirty = true;
+    if (this.source === "gdrive") {
+      this.unbaked = true;
+    }
     emitSyncState();
     return {
       label: entry.label,
@@ -457,6 +466,7 @@ const IPAD_DRIVE_AUTOSAVE_MS = 3500;
 const IPAD_FRESHNESS_POLL_MS = 15_000;
 const IPAD_FRESHNESS_MIN_GAP_MS = 8_000;
 const autosaveTimers = new Map();
+let lastAuthExpiredToastAt = 0;
 let lastFreshnessCheckAt = 0;
 let freshnessCheckInFlight = false;
 let activePointerCount = 0;
@@ -486,12 +496,20 @@ function emitSyncState() {
       gdrive.getClientId() &&
       gdrive.isSignedIn(),
   );
+  const authExpired = Boolean(
+    doc?.source === "gdrive" &&
+      doc?.driveId &&
+      navigator.onLine &&
+      gdrive.getClientId() &&
+      !gdrive.isSignedIn(),
+  );
   const pendingSync = Boolean(timerEntry && (timerEntry.localTimer || (timerEntry.driveTimer && canAutoDrive)));
   window.dispatchEvent(
     new CustomEvent("ps:sync-state", {
       detail: {
         dirty: Boolean(doc?.dirty),
         offline: !navigator.onLine,
+        authExpired,
         syncing: syncingNow,
         pendingSync,
         remoteUpdate: Boolean(doc && remoteNewerFiles.has(doc.id)),
@@ -574,6 +592,19 @@ function autosaveDriveSidecar(filePath) {
   const run = async () => {
     const doc = openDocs.get(filePath);
     if (
+      doc?.dirty &&
+      doc?.source === "gdrive" &&
+      doc?.driveId &&
+      !doc?.pdfBytesDirty &&
+      navigator.onLine &&
+      gdrive.getClientId() &&
+      !gdrive.isSignedIn() &&
+      Date.now() - lastAuthExpiredToastAt > 60_000
+    ) {
+      lastAuthExpiredToastAt = Date.now();
+      toast("Google Drive session expired — tap the orange ! icon to reconnect & sync", "error");
+    }
+    if (
       !doc ||
       !doc.dirty ||
       doc.source !== "gdrive" ||
@@ -621,6 +652,7 @@ function autosaveDriveSidecar(filePath) {
         fileName: doc.name,
         updatedAt: nowIso,
         updatedBy: "ipad",
+        unbaked: true,
         pdfModifiedTime: doc.modifiedTime ?? null,
         pageCount: doc.pageCount ?? null,
         annotations: cloneAnnotations(annotationsToWrite),
@@ -1417,7 +1449,7 @@ async function runBakeDoc(doc, { interactive = true, snapshot = null } = {}) {
   emitSyncState();
   try {
     toast("Embedding annotations into PDF…");
-    const snap = snapshot ?? (await requestSnapshot(true));
+    const snap = snapshot ?? (doc.id === activeFile ? await requestSnapshot(true) : null);
     if (snap && Array.isArray(snap.annotations)) {
       doc.state.annotations = cloneAnnotations(snap.annotations);
     }
@@ -1486,6 +1518,7 @@ async function runBakeDoc(doc, { interactive = true, snapshot = null } = {}) {
         fileName: doc.name,
         updatedAt: nextModifiedTime,
         updatedBy: "ipad",
+        unbaked: false,
         pdfModifiedTime: nextModifiedTime,
         pageCount: doc.pageCount ?? null,
         annotations: cloneAnnotations(doc.state.annotations),
@@ -1513,10 +1546,16 @@ async function runBakeDoc(doc, { interactive = true, snapshot = null } = {}) {
   }
 }
 
-async function bakeActiveFileToPdf({ interactive = true, snapshot = null } = {}) {
-  if (!activeFile) return false;
-  const targetId = activeFile;
-  const doc = openDocs.get(targetId);
+async function bakeFileToPdf(filePath, { interactive = true, snapshot = null } = {}) {
+  if (!filePath) return false;
+  let doc = openDocs.get(filePath);
+  if (!doc && filePath.startsWith("gdrive:")) {
+    const cached = await getCachedFile(filePath);
+    if (cached?.bytes) {
+      doc = await buildDocFromCached(filePath, cached);
+      openDocs.set(filePath, doc);
+    }
+  }
   if (!doc || doc.source !== "gdrive" || !doc.driveId) {
     toast("Embed to PDF is only needed for Google Drive PDFs");
     return false;
@@ -1526,9 +1565,14 @@ async function bakeActiveFileToPdf({ interactive = true, snapshot = null } = {})
     return false;
   }
 
-  const promise = saveQueue.then(() => runBakeDoc(doc, { interactive, snapshot }));
+  const effectiveSnap = filePath === activeFile ? snapshot : null;
+  const promise = saveQueue.then(() => runBakeDoc(doc, { interactive, snapshot: effectiveSnap }));
   saveQueue = promise.catch(() => {});
   return promise;
+}
+
+async function bakeActiveFileToPdf({ interactive = true, snapshot = null } = {}) {
+  return bakeFileToPdf(activeFile, { interactive, snapshot });
 }
 
 async function saveActiveFile() {
@@ -1567,6 +1611,7 @@ async function saveActiveFile() {
           fileName: doc.name,
           updatedAt: nowIso,
           updatedBy: "ipad",
+          unbaked: true,
           pdfModifiedTime: doc.modifiedTime ?? null,
           pageCount: doc.pageCount ?? null,
           annotations: cloneAnnotations(doc.state.annotations),
@@ -1725,12 +1770,13 @@ async function syncOfflineFiles() {
             changedFromLocal = merged.changedFromLocal;
           }
         }
-        const nowIso = item.sidecarUpdatedAt ?? new Date().toISOString();
+        const nowIso = new Date().toISOString();
         const payload = {
           version: 1,
           fileName: item.name,
           updatedAt: nowIso,
           updatedBy: "ipad",
+          unbaked: true,
           pdfModifiedTime: item.modifiedTime ?? null,
           pageCount: item.pageCount ?? null,
           annotations: mergedAnnotations,
@@ -2820,7 +2866,12 @@ function openIpadHubModal() {
           btn.textContent = "Connecting…";
           await gdrive.signIn({ interactive: true });
           needsSignIn = false;
-          void syncOfflineFiles();
+          for (const d of openDocs.values()) {
+            if (d.dirty) {
+              await persistDocDraftLocally(d).catch(() => undefined);
+            }
+          }
+          await syncOfflineFiles();
           void refreshContents();
         } catch (err) {
           btn.disabled = false;
@@ -2894,32 +2945,41 @@ function openIpadHubModal() {
         };
         row.append(main);
         if (badge) row.append(badge);
-        if (entry.path === activeFile && entry.path.startsWith("gdrive:")) {
-          if (doc?.unbaked || doc?.pdfBytesDirty) {
-            const bakeRowBtn = document.createElement("button");
-            bakeRowBtn.type = "button";
-            bakeRowBtn.className = "ps-hub-bake-btn";
-            bakeRowBtn.title = "Embed synced annotations into the real PDF file";
-            bakeRowBtn.textContent = "Save to PDF";
-            bakeRowBtn.onclick = (e) => {
-              e.stopPropagation();
-              close();
-              void bakeActiveFileToPdf({ interactive: true });
-            };
-            row.append(bakeRowBtn);
-          }
-          const refreshRowBtn = document.createElement("button");
-          refreshRowBtn.type = "button";
-          refreshRowBtn.className = "ps-hub-refresh-btn";
-          refreshRowBtn.title = "Refresh from Google Drive";
-          refreshRowBtn.setAttribute("aria-label", "Refresh from Google Drive");
-          refreshRowBtn.textContent = "↻";
-          refreshRowBtn.onclick = (e) => {
+        if (entry.path.startsWith("gdrive:")) {
+          const cachedEntry = cachedMap.get(entry.path);
+          const hasUnbaked = Boolean(
+            doc?.dirty ||
+              doc?.unbaked ||
+              doc?.pdfBytesDirty ||
+              cachedEntry?.dirty ||
+              cachedEntry?.unbaked ||
+              cachedEntry?.pdfBytesDirty,
+          );
+          const bakeRowBtn = document.createElement("button");
+          bakeRowBtn.type = "button";
+          bakeRowBtn.className = hasUnbaked ? "ps-hub-bake-btn" : "ps-hub-bake-btn clean";
+          bakeRowBtn.title = "Embed annotations directly into the real PDF file on Google Drive";
+          bakeRowBtn.textContent = "Save to PDF";
+          bakeRowBtn.onclick = (e) => {
             e.stopPropagation();
             close();
-            void refreshActiveFileFromDrive({ interactive: true });
+            void bakeFileToPdf(entry.path, { interactive: true });
           };
-          row.append(refreshRowBtn);
+          row.append(bakeRowBtn);
+          if (entry.path === activeFile) {
+            const refreshRowBtn = document.createElement("button");
+            refreshRowBtn.type = "button";
+            refreshRowBtn.className = "ps-hub-refresh-btn";
+            refreshRowBtn.title = "Refresh from Google Drive";
+            refreshRowBtn.setAttribute("aria-label", "Refresh from Google Drive");
+            refreshRowBtn.textContent = "↻";
+            refreshRowBtn.onclick = (e) => {
+              e.stopPropagation();
+              close();
+              void refreshActiveFileFromDrive({ interactive: true });
+            };
+            row.append(refreshRowBtn);
+          }
         }
         row.append(meta, closeFileBtn);
         list.append(row);

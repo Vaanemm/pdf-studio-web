@@ -1181,6 +1181,11 @@ function markAt(name, page, x, y) {
 
 /** Once something is made, count the tool as used; if that brought back Select, select the new object. */
 function afterCreate(a) {
+  if (globalThis.__PDF_STUDIO_WEB__ && a.kind === "image") {
+    chooseTool("lasso");
+    selectSingleForLasso(a.id);
+    return;
+  }
   afterUse();
   if (activeTool() === "select") {
     model.select(a.id);
