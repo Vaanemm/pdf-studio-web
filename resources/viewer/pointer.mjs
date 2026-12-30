@@ -7,7 +7,7 @@ import { cardId, closeCard, hidePeek, openCard, queuePeek } from "./card.mjs";
 import { hasSelection, hideObjectBar, hideSelectionBar, markSelection, openThreadMenu, selectionMenu, showObjectBar, showSelectionBar, snapshotSelection, startNote } from "./commands.mjs";
 import { hexToRgb, hostCommand, isTextInput, nameOf, pdfViewer } from "./core.mjs";
 import { bbox, curveFromMidpoint, defaultArchControl, fitArcControl, fitBox, inQuads, lineToHighlightQuad, markStrokes, moveBy, outlinePoints, polylineDistance, quadraticExtremaPoints, roundPt, smoothInkStroke, snapMarkerLine, transformCurveForEndpoints } from "./geometry.mjs";
-import { askSignature, commitTextBox, editTextBox, insertPicture, newTextBox, pictureAt, signatureAt, storedSignature } from "./insert.mjs";
+import { askSignature, commitTextBox, editTextBox, insertPicture, isTyping, newTextBox, pictureAt, signatureAt, storedSignature } from "./insert.mjs";
 import { beginLassoResize, cancelLassoPreview, clearLassoLoop, clearLassoResizePreview, clearLassoSelection, commitLassoMove, commitLassoResize, finishLassoLoop, hasLassoClipboard, hasLassoSelection, hideLassoBar, hideLassoPastePrompt, isLassoPastePromptRecent, isPointInLassoBox, lassoPage, pasteLassoAt, previewLassoMove, previewLassoResize, selectSingleForLasso, showLassoBar, showLassoPastePrompt, startLassoLoop, updateLassoLoop } from "./lasso.mjs";
 import { baseViewport, canMove, currentPage, hitTest, pageAt, pageNear, preview, setHovered, toPdfPoint, topmostAt } from "./layers.mjs";
 import { activePencilTool, isPalmLockEnabled, notifyPenSeen, previousWritingTool, setLastPencilTool } from "./pencil.mjs";
@@ -48,6 +48,7 @@ let lastShapeLine = null;
 let hoverRaf = 0;
 let eraserCursorEl = null;
 let touchHold = null;
+let lastTextBoxBlurAt = 0;
 
 function resolvePasteTarget(clientX, clientY) {
   const direct = pageAt(clientX, clientY);
@@ -230,6 +231,10 @@ export function setupPointer() {
       if (event.target?.closest?.(UI_EXCLUDED)) {
         return;
       }
+      if (event.touches.length === 1 && event.target?.closest?.(".pdf-handle")) {
+        event.preventDefault();
+        return;
+      }
       if (hasStylusTouch(event)) {
         cancelTouchHold();
         cancelPinchSession();
@@ -249,11 +254,20 @@ export function setupPointer() {
         event.preventDefault();
         return;
       }
-      if (event.touches.length === 1 && (isPalmLockEnabled() || penHovering)) {
+      if (event.touches.length === 1 && (isPalmLockEnabled() || penHovering || gesture?.capture)) {
         event.preventDefault();
       }
     },
     { passive: false, capture: true },
+  );
+  document.addEventListener(
+    "focusout",
+    (event) => {
+      if (event.target?.closest?.(".pdf-textbox-editor")) {
+        lastTextBoxBlurAt = performance.now();
+      }
+    },
+    true,
   );
   container.addEventListener("pointerdown", (event) => {
     if (event.pointerType === "touch") {
@@ -294,10 +308,14 @@ export function setupPointer() {
       cancelTouchHold();
     }
     // A press inside the text box being edited just moves its caret; anywhere else commits the box first.
+    let justCommittedTextBox = performance.now() - lastTextBoxBlurAt < 250;
     if (!event.target.closest?.(".pdf-textbox-editor")) {
+      if (isTyping()) {
+        justCommittedTextBox = true;
+      }
       commitTextBox();
     }
-    onPointerDown(event);
+    onPointerDown(event, { justCommittedTextBox });
   }, true);
   // A press outside the pages (toolbar, menus, cards) means the next click cannot be a double click.
   document.addEventListener("pointerdown", (event) => {
@@ -416,7 +434,7 @@ function clearErasePreviews(g) {
   }
 }
 
-function onPointerDown(event) {
+function onPointerDown(event, { justCommittedTextBox = false } = {}) {
   const { target } = event;
   if (event.button !== 0 || target.closest?.(".pdf-textbox-editor")) {
     return;
@@ -460,8 +478,33 @@ function onPointerDown(event) {
       return;
     }
   }
-  // Fingers keep touch strictly for scrolling, pinch-zoom, note taps, and placing Text Box / Image when selected.
+  // Annotation resize handles work with finger, Apple Pencil, or mouse whenever editable.
+  const handleEl = target.closest?.(".pdf-handle:not(.pdf-lasso-handle)");
+  if (handleEl && canEdit()) {
+    const a = model.find(handleEl.dataset.id);
+    if (a) {
+      const from = bbox(outlinePoints(a));
+      const grab = toPdfPoint(a.page, event.clientX, event.clientY);
+      // Pin the corner opposite the grabbed handle, axis by axis, so this holds on rotated pages as well.
+      const anchor = [
+        Math.abs(grab.x - from[0]) < Math.abs(grab.x - from[2]) ? from[2] : from[0],
+        Math.abs(grab.y - from[1]) < Math.abs(grab.y - from[3]) ? from[3] : from[1],
+      ];
+      startGesture(event, { kind: "resize", id: a.id, handle: handleEl.dataset.handle, page: a.page, from, anchor, capture: true });
+      return;
+    }
+  }
+  // Fingers keep touch for scrolling and pinch-zoom, while also allowing note taps, Text Box / Image placement,
+  // dragging inside a lasso selection, and moving/resizing/selecting Text Boxes.
   if (isTouch) {
+    if (baseTool === "lasso" && hasLassoSelection() && canEdit()) {
+      const pt = pageAt(event.clientX, event.clientY);
+      if (pt && isPointInLassoBox(pt)) {
+        hideLassoBar();
+        startGesture(event, { kind: "lasso-move", page: pt.page, origin: pt, capture: true });
+        return;
+      }
+    }
     if (baseTool === "lasso" && hasLassoClipboard() && canEdit()) {
       const point = pageAt(event.clientX, event.clientY);
       if (point) {
@@ -489,6 +532,24 @@ function onPointerDown(event) {
       const a = model.find(icon.dataset.id);
       const origin = toPdfPoint(a.page, event.clientX, event.clientY);
       startGesture(event, { kind: "click", id: a.id, page: a.page, origin, clickAction: "toggle-card", cardWasOpen: cardId() === a.id, capture: false });
+      return;
+    }
+    const selectedId = model.selectedId();
+    const selected = selectedId ? model.find(selectedId) : null;
+    const touchPoint = pageAt(event.clientX, event.clientY);
+    if (selected && touchPoint && selected.page === touchPoint.page && canMove(selected) && canEdit() && hitTest(selected, touchPoint.x, touchPoint.y, 12 * touchPoint.perPixel)) {
+      startGesture(event, { kind: "move", id: selected.id, page: selected.page, origin: touchPoint, isTouch: true, capture: true });
+      return;
+    }
+    if (touchPoint && canEdit()) {
+      const hit = topmostAt(touchPoint);
+      if (hit?.kind === "freetext") {
+        startGesture(event, { kind: "touch-select", id: hit.id, page: hit.page, origin: touchPoint, capture: false });
+        return;
+      }
+      if (selected && !justCommittedTextBox) {
+        startGesture(event, { kind: "touch-deselect", page: touchPoint.page, origin: touchPoint, capture: false });
+      }
     }
     return;
   }
@@ -506,18 +567,8 @@ function onPointerDown(event) {
       setLastPencilTool(baseTool);
     }
   }
-  // Select and the text-mark tools can still grab handles and note icons.
+  // Select and the text-mark tools can still grab note icons.
   const picking = tool === "select" || TEXT_MARKS.includes(tool);
-  const handle = picking && target.closest(".pdf-handle");
-  if (handle && canEdit()) {
-    const a = model.find(handle.dataset.id);
-    const from = bbox(outlinePoints(a));
-    const grab = toPdfPoint(a.page, event.clientX, event.clientY);
-    // Pin the corner opposite the grabbed handle, axis by axis, so this holds on rotated pages as well.
-    const anchor = [Math.abs(grab.x - from[0]) < Math.abs(grab.x - from[2]) ? from[2] : from[0], Math.abs(grab.y - from[1]) < Math.abs(grab.y - from[3]) ? from[3] : from[1]];
-    startGesture(event, { kind: "resize", id: a.id, handle: handle.dataset.handle, page: a.page, from, anchor, capture: true });
-    return;
-  }
   const icon = picking && noteIconOf(target);
   if (icon) {
     const a = model.find(icon.dataset.id);
@@ -686,7 +737,7 @@ function onPointerMove(event) {
     return;
   }
   gesture.dragging = true;
-  if (gesture.kind === "touch-textbox" || gesture.kind === "touch-lasso-tap" || gesture.kind === "lasso-margin-press") {
+  if (gesture.kind === "touch-textbox" || gesture.kind === "touch-lasso-tap" || gesture.kind === "touch-select" || gesture.kind === "touch-deselect" || gesture.kind === "lasso-margin-press") {
     return;
   }
   if (gesture.kind === "lasso-draw") {
@@ -1096,6 +1147,16 @@ function onPointerUp(event) {
       afterUse();
       newTextBox(done.page, done.origin.x, done.origin.y);
     }
+  } else if (done.kind === "touch-select") {
+    if (!done.dragging) {
+      model.select(done.id);
+      showObjectBar(done.id);
+    }
+  } else if (done.kind === "touch-deselect") {
+    if (!done.dragging) {
+      model.select(null);
+      hideObjectBar();
+    }
   } else if (done.kind === "textbox") {
     // Open a text box at the press; a drag wider than 20 pt also sets its width.
     model.setDraft([]);
@@ -1322,9 +1383,10 @@ function handleCurveHandleClick({ id, startX, startY }) {
 }
 
 /** Clicks pair into double clicks here, not via `dblclick`: the first click often redraws the page and the browser then never sends one. */
-function handleClick({ id, clickAction, cardWasOpen, startX, startY }) {
+function handleClick({ id, clickAction, cardWasOpen, startX, startY, isTouch }) {
   const now = performance.now();
-  const isDouble = id && prevClick?.id === id && now - prevClick.time < DOUBLE_CLICK_MS && Math.hypot(startX - prevClick.x, startY - prevClick.y) < DRAG_PX;
+  const clickSlop = isTouch ? 18 : DRAG_PX;
+  const isDouble = id && prevClick?.id === id && now - prevClick.time < DOUBLE_CLICK_MS && Math.hypot(startX - prevClick.x, startY - prevClick.y) < clickSlop;
   prevClick = isDouble ? null : { id, time: now, x: startX, y: startY };
   const a = id && model.find(id);
   if (isDouble) {
