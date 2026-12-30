@@ -40,7 +40,7 @@ let lastWritingTool = pref("pencilWritingTool", "ink");
 if (!["ink", "shape", "highlight", "marker"].includes(lastWritingTool)) {
   lastWritingTool = "ink";
 }
-let syncState = { dirty: false, offline: !navigator.onLine, syncing: false, remoteUpdate: false, isDrive: false, unbaked: false, baking: false };
+let syncState = { dirty: false, offline: !navigator.onLine, syncing: false, pendingSync: false, remoteUpdate: false, isDrive: false, unbaked: false, baking: false };
 let palmLock = Boolean(pref("palmLock", false));
 
 export const isPalmLockEnabled = () => palmLock;
@@ -563,20 +563,30 @@ function mountBar() {
   });
   let saveBtn = null;
   let saveDot = null;
-  let refreshBtn = null;
+  let syncStatusEl = null;
   let filesBtn;
   let wsNameEl = null;
   if (globalThis.__PDF_STUDIO_WEB__) {
-    const refreshDot = h("span", { className: "pdf-pencil-dot", "aria-hidden": "true" });
-    refreshBtn = iconNode("button", ICON.refresh, {
+    const syncDot = h("span", { className: "pdf-pencil-dot", "aria-hidden": "true" });
+    syncStatusEl = iconNode("button", ICON.synced, {
       type: "button",
-      className: "pdf-pencil-btn pdf-pencil-refresh",
-      title: "Refresh from Google Drive",
-      "aria-label": "Refresh from Google Drive",
+      className: "pdf-pencil-btn pdf-pencil-sync-status",
+      title: "Synced",
+      "aria-label": "Synced",
+      dataset: { state: "synced" },
       onmousedown: (event) => event.preventDefault(),
-      onclick: () => window.pdfStudio?.invoke("shell:refresh-drive"),
+      onclick: () => {
+        const isBusy = Boolean(syncState.syncing || syncState.baking || syncState.pendingSync);
+        if (isBusy) return;
+        if (syncState.remoteUpdate && syncState.isDrive) {
+          window.pdfStudio?.invoke("shell:refresh-drive");
+        } else if (syncState.dirty && !syncState.offline && syncState.isDrive) {
+          window.pdfStudio?.invoke("shell:save-active");
+        }
+      },
     });
-    refreshBtn.append(refreshDot);
+    syncStatusEl.append(syncDot);
+    syncStatusEl._dot = syncDot;
     wsNameEl = h("span", { className: "pdf-pencil-ws-name" }, "Workspaces");
     filesBtn = iconNode("button", ICON.folder, {
       type: "button",
@@ -638,7 +648,7 @@ function mountBar() {
     });
   }
 
-  barEl.append(undoBtn, redoBtn, ...(saveBtn ? [saveBtn] : []), ...(refreshBtn ? [refreshBtn] : []), filesBtn);
+  barEl.append(undoBtn, redoBtn, ...(saveBtn ? [saveBtn] : []), ...(syncStatusEl ? [syncStatusEl] : []), filesBtn);
   barEl._toolButtons = toolButtons;
   barEl._swatches = swatches;
   barEl._customSwatch = customSwatch;
@@ -648,7 +658,7 @@ function mountBar() {
   barEl._palmLockBtn = palmLockBtn;
   barEl._saveBtn = saveBtn;
   barEl._saveDot = saveDot;
-  barEl._refreshBtn = refreshBtn;
+  barEl._syncStatusEl = syncStatusEl;
 
   document.body.append(barEl);
   applyPalmLockClass();
@@ -752,13 +762,30 @@ function refreshBar() {
           : "Saved";
   }
 
-  if (barEl._refreshBtn) {
-    barEl._refreshBtn.dataset.update = syncState.remoteUpdate ? "available" : "";
-    barEl._refreshBtn.classList.toggle("spinning", Boolean(syncState.syncing));
-    barEl._refreshBtn.disabled = !syncState.isDrive;
-    barEl._refreshBtn.title = syncState.remoteUpdate
-      ? "Newer version on Google Drive — tap to refresh"
-      : "Refresh from Google Drive";
+  if (barEl._syncStatusEl) {
+    const isBusy = Boolean(syncState.syncing || syncState.baking || syncState.pendingSync);
+    const state = isBusy ? "syncing" : syncState.dirty ? "local" : "synced";
+    if (barEl._syncStatusEl.dataset.state !== state) {
+      barEl._syncStatusEl.dataset.state = state;
+      barEl._syncStatusEl.innerHTML = state === "syncing" ? ICON.syncSpinner : ICON.synced;
+      barEl._syncStatusEl.append(barEl._syncStatusEl._dot);
+    }
+    barEl._syncStatusEl.dataset.update = !isBusy && syncState.remoteUpdate ? "available" : "";
+    const label = isBusy
+      ? syncState.baking
+        ? "Saving to PDF…"
+        : "Syncing…"
+      : state === "local"
+        ? syncState.offline
+          ? "Saved offline — will sync when online"
+          : "Saved locally — tap to sync to Google Drive"
+        : syncState.remoteUpdate
+          ? "Synced (newer version on Drive — tap to refresh)"
+          : syncState.isDrive
+            ? "Synced to Google Drive"
+            : "Saved";
+    barEl._syncStatusEl.title = label;
+    barEl._syncStatusEl.setAttribute("aria-label", label);
   }
 }
 

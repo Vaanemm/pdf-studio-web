@@ -477,12 +477,23 @@ function toast(message, kind = "info") {
 
 function emitSyncState() {
   const doc = activeFile ? openDocs.get(activeFile) : null;
+  const timerEntry = doc ? autosaveTimers.get(doc.id) : null;
+  const canAutoDrive = Boolean(
+    doc?.source === "gdrive" &&
+      doc?.driveId &&
+      !doc?.pdfBytesDirty &&
+      navigator.onLine &&
+      gdrive.getClientId() &&
+      gdrive.isSignedIn(),
+  );
+  const pendingSync = Boolean(timerEntry && (timerEntry.localTimer || (timerEntry.driveTimer && canAutoDrive)));
   window.dispatchEvent(
     new CustomEvent("ps:sync-state", {
       detail: {
         dirty: Boolean(doc?.dirty),
         offline: !navigator.onLine,
         syncing: syncingNow,
+        pendingSync,
         remoteUpdate: Boolean(doc && remoteNewerFiles.has(doc.id)),
         isDrive: Boolean(doc?.source === "gdrive" && doc?.driveId),
         unbaked: Boolean(doc?.unbaked || doc?.pdfBytesDirty),
@@ -683,20 +694,30 @@ function scheduleDocAutosave(filePath, { immediate = false } = {}) {
   const entry = {
     localTimer: setTimeout(() => {
       const current = autosaveTimers.get(filePath);
-      if (current) current.localTimer = null;
+      if (current) {
+        current.localTimer = null;
+        if (!current.driveTimer) {
+          autosaveTimers.delete(filePath);
+        }
+      }
       const latest = openDocs.get(filePath);
       if (latest?.dirty) {
-        void persistDocDraftLocally(latest).catch(() => undefined);
+        void persistDocDraftLocally(latest)
+          .catch(() => undefined)
+          .finally(() => emitSyncState());
+      } else {
+        emitSyncState();
       }
     }, IPAD_LOCAL_AUTOSAVE_MS),
     driveTimer: canDriveSidecar
       ? setTimeout(() => {
           autosaveTimers.delete(filePath);
-          void autosaveDriveSidecar(filePath);
+          void autosaveDriveSidecar(filePath).finally(() => emitSyncState());
         }, IPAD_DRIVE_AUTOSAVE_MS)
       : null,
   };
   autosaveTimers.set(filePath, entry);
+  emitSyncState();
 }
 
 async function resolveParentId(doc, { interactive = false } = {}) {

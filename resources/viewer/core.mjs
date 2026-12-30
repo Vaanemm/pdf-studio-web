@@ -248,6 +248,8 @@ export const ICON = {
   palmLock: svgIcon(outline("M4.5 7.5V5.5a3.5 3.5 0 0 1 7 0v2") + `<rect x="3" y="7.5" width="10" height="6.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/>` + `<circle cx="8" cy="10.7" r="0.9" fill="currentColor"/>`),
   bakePdf: svgIcon(outline("M4 2h5.5L13 5.5V14H4Z") + outline("M9.5 2v3.5H13") + outline("M6 10l1.6 1.6 3-3.2", 1.5)),
   refresh: svgIcon(outline("M13.5 8a5.5 5.5 0 1 1-1.4-3.7") + outline("M12.5 2v2.8H9.7")),
+  syncSpinner: svgIcon(`<circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.22"/>` + outline("M8 2.5A5.5 5.5 0 0 1 13.5 8", 1.6)),
+  synced: svgIcon(`<circle cx="8" cy="8" r="5.8" fill="none" stroke="currentColor" stroke-width="1.4"/>` + outline("M5.3 8.2l1.9 1.9 3.6-3.8", 1.5)),
   save: svgIcon(outline("M3 2.5h8l2.5 2.5v8.5H3Z") + outline("M5.5 2.5v3.5h4.5V2.5") + outline("M5 13.5V9.5h6v4")),
   line: svgIcon(outline("M2.5 13.5 13.5 2.5")),
   arrow: svgIcon(outline("M2.5 13.5 13.5 2.5M7.5 2.5h6v6")),

@@ -864,12 +864,26 @@ body.pdf-studio-minimal .pdf-pencil-bar {
   opacity: 0.5;
 }
 
-.pdf-pencil-refresh[data-update="available"] .pdf-pencil-dot {
+.pdf-pencil-refresh[data-update="available"] .pdf-pencil-dot,
+.pdf-pencil-sync-status[data-update="available"] .pdf-pencil-dot {
   background: #0a84ff;
 }
 
 .pdf-pencil-refresh.spinning > svg {
   animation: pdf-spin 0.9s linear infinite;
+}
+
+.pdf-pencil-sync-status[data-state="syncing"] > svg {
+  color: light-dark(#0066ff, #0a84ff);
+  animation: pdf-spin 0.85s linear infinite;
+}
+
+.pdf-pencil-sync-status[data-state="synced"] > svg {
+  color: light-dark(#1a9e43, #30d158);
+}
+
+.pdf-pencil-sync-status[data-state="local"] > svg {
+  color: light-dark(#8e8e93, #98989d);
 }
 
 @keyframes pdf-spin {
