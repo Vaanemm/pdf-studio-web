@@ -22,6 +22,8 @@ import { closeMenu, openMenu } from "./ui.mjs";
 const DRAG_PX = 4;
 const LONG_PRESS_MS = 400;
 const LONG_PRESS_MOVE_PX = 12;
+const PEN_HOLD_ERASE_MS = 450;
+const PEN_HOLD_ERASE_MOVE_PX = 5;
 const UI_EXCLUDED_FOR_PASTE =
   ".pdf-textbox-editor, .pdf-pencil-bar, .pdf-pencil-width-pop, .pdf-pencil-image-pop, .pdf-actionbar, .pdf-quickbar, .pdf-menu-root, .pdf-card, .pdf-popup, .pdf-handle, .pdf-note";
 /** A pen stroke this soon after the last one joins the same drawing. */
@@ -71,6 +73,37 @@ function clearLongPressTimer(g) {
     clearTimeout(g.longPressTimer);
     g.longPressTimer = 0;
   }
+}
+
+function clearHoldEraseTimer(g) {
+  if (g?.holdEraseTimer) {
+    clearTimeout(g.holdEraseTimer);
+    g.holdEraseTimer = 0;
+  }
+}
+
+function armPenHoldEraser(g) {
+  if (!canEdit()) {
+    return;
+  }
+  g.holdEraseX = g.startX;
+  g.holdEraseY = g.startY;
+  g.holdEraseTimer = setTimeout(() => {
+    g.holdEraseTimer = 0;
+    if (gesture !== g || g.kind !== "draw" || g.tool !== "ink") {
+      return;
+    }
+    // Clear any micro-jitter ink draft so holding to erase never leaves a dot.
+    model.setDraft(model.drafts().filter((a) => !a.id.startsWith("pdf-")));
+    g.kind = "erase";
+    g.tool = "eraser";
+    g.dragging = true;
+    g.removedIds = new Set();
+    g.trimmedInk = new Map();
+    g.fromPenHold = true;
+    showEraserCursor(g.holdEraseX, g.holdEraseY);
+    sweepErase(g, toPdfPoint(g.page, g.holdEraseX, g.holdEraseY));
+  }, PEN_HOLD_ERASE_MS);
 }
 
 function armLongPressPaste(g) {
@@ -556,6 +589,9 @@ function startToolPress(event, tool, point, { isPen = false } = {}) {
     });
   } else if (DRAG_TOOLS.includes(tool)) {
     startGesture(event, { kind: "draw", tool, page: point.page, origin: point, points: [point.x, point.y], isPen, capture: true });
+    if (tool === "ink" && isPen) {
+      armPenHoldEraser(gesture);
+    }
   } else if ((tool === "select" || TEXT_MARKS.includes(tool)) && !event.target.closest(".annotationLayer :is(a, input, textarea, select, button)")) {
     const isMarkup = TEXT_MARKS.includes(tool);
     const hit = isMarkup ? undefined : topmostAt(point);
@@ -627,6 +663,13 @@ function onPointerMove(event) {
     gesture.lastClientY = event.clientY;
     if (Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) > LONG_PRESS_MOVE_PX || gesture.travelPx > 24) {
       clearLongPressTimer(gesture);
+    }
+  }
+  if (gesture.holdEraseTimer) {
+    gesture.holdEraseX = event.clientX;
+    gesture.holdEraseY = event.clientY;
+    if (Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) > PEN_HOLD_ERASE_MOVE_PX) {
+      clearHoldEraseTimer(gesture);
     }
   }
   if (gesture.kind === "erase") {
@@ -937,6 +980,7 @@ function onPointerUp(event) {
   gesture = null;
   if (done) {
     clearLongPressTimer(done);
+    clearHoldEraseTimer(done);
   }
   if (!done) {
     afterTextSelect(event);
@@ -1222,6 +1266,7 @@ function cancelGesture(event) {
     return;
   }
   clearLongPressTimer(gesture);
+  clearHoldEraseTimer(gesture);
   if (gesture.holdTimer) {
     clearTimeout(gesture.holdTimer);
     gesture.holdTimer = 0;
