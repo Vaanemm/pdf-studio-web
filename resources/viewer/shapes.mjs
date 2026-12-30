@@ -435,12 +435,12 @@ export function matchArrowheadForLine(flatPoints, line) {
 }
 
 function extractClosedLoop(pts, len, diag, endDist) {
-  if (len < 1.85 * diag || pts.length < 6) {
+  if (len < 1.65 * diag || pts.length < 6) {
     return null;
   }
   const headEnd = Math.max(2, Math.floor(pts.length * 0.25));
   const tailStart = Math.min(pts.length - 2, Math.floor(pts.length * 0.75));
-  const maxGap = Math.max(12, 0.14 * diag);
+  const maxGap = Math.max(16, 0.18 * diag);
   let bestDist = Infinity;
   let bestI = -1;
   let bestJ = -1;
@@ -460,7 +460,7 @@ function extractClosedLoop(pts, len, diag, endDist) {
   if (bestI >= 0 && bestDist <= maxGap && (bestI > 0 || bestJ < pts.length - 1)) {
     return pts.slice(bestI, bestJ + 1);
   }
-  if (endDist <= Math.max(18, 0.28 * diag)) {
+  if (endDist <= Math.max(24, 0.36 * diag)) {
     return pts;
   }
   return null;
@@ -554,7 +554,7 @@ function rotatedEllipsePoints(cx, cy, ru, rv, angle, count = 48) {
 function recognizeClosedShape(loop) {
   const samples = resample(loop, 64, true);
   const winding = Math.abs(totalSignedAngle(samples));
-  if (winding < 1.5 * Math.PI || winding > 2.5 * Math.PI) {
+  if (winding < 1.3 * Math.PI || winding > 2.7 * Math.PI) {
     return null;
   }
   const [minX, minY, maxX, maxY] = bbox(toFlat(samples));
@@ -614,6 +614,7 @@ function recognizeClosedShape(loop) {
   }
   let polyCandidate = null;
   let polyRms = Infinity;
+  let polyCompareRms = Infinity;
 
   if (verts.length === 3) {
     const snapped = snapEdges(verts, true, 5);
@@ -621,15 +622,18 @@ function recognizeClosedShape(loop) {
     polyRms = err.rms;
     polyCandidate = makeClosedInkShape(snapped, "Triangle");
   } else if (verts.length === 4) {
+    const rawQuadRms = polyErrors(samples, verts, diag, true).rms;
     const angles = verts.map((curr, i) => interiorAngleDeg(verts[(i - 1 + 4) % 4], curr, verts[(i + 1) % 4]));
-    const isRect = angles.every((a) => a >= 66 && a <= 114);
+    const avgAngleDev = angles.reduce((sum, a) => sum + Math.abs(a - 90), 0) / 4;
+    const isRect = angles.every((a) => a >= 56 && a <= 124) && avgAngleDev <= 19;
     if (isRect) {
       const edgeAngles = verts.map((a, i) => {
         const b = verts[(i + 1) % 4];
         const deg = (Math.atan2(Math.abs(b[1] - a[1]), Math.abs(b[0] - a[0])) * 180) / Math.PI;
         return Math.min(deg, 90 - deg);
       });
-      const edgesAligned = edgeAngles.every((d) => d <= 12);
+      const avgEdgeTilt = edgeAngles.reduce((sum, d) => sum + d, 0) / 4;
+      const edgesAligned = edgeAngles.every((d) => d <= 18) || (avgEdgeTilt <= 13 && edgeAngles.every((d) => d <= 22));
       if (edgesAligned) {
         const ratio = Math.min(w, h) / Math.max(w, h);
         const isSquare = ratio >= 0.88;
@@ -645,6 +649,7 @@ function recognizeClosedShape(loop) {
           [rect[0], rect[3]],
         ];
         polyRms = polyErrors(samples, rectVerts, diag, true).rms;
+        polyCompareRms = rawQuadRms;
         polyCandidate = { kind: "square", rect: rect.map(roundPt), shapeName: isSquare ? "Square" : "Rectangle" };
       } else {
         // Tilted rectangle: derive the 90° frame from the quad's own opposite edges (PCA can align with diagonals on near-square diamonds).
@@ -673,23 +678,42 @@ function recognizeClosedShape(loop) {
           [minU, maxV],
         ].map(([u, v]) => [p.cx + u * ec - v * es, p.cy + u * es + v * ec]);
         const rectErr = polyErrors(samples, corners, diag, true).rms;
-        const rawErr = polyErrors(samples, verts, diag, true).rms;
-        if (rawErr < rectErr * 0.7) {
-          polyRms = rawErr;
+        if (rawQuadRms < rectErr * 0.55) {
+          polyRms = rawQuadRms;
+          polyCompareRms = rawQuadRms;
           polyCandidate = makeClosedInkShape(verts, "Polygon");
         } else {
           polyRms = rectErr;
+          polyCompareRms = rawQuadRms;
           polyCandidate = makeClosedInkShape(corners, "Rectangle");
         }
       }
     } else {
       const snapped = snapEdges(verts, true, 5);
       polyRms = polyErrors(samples, snapped, diag, true).rms;
+      polyCompareRms = polyRms;
       polyCandidate = makeClosedInkShape(snapped, "Polygon");
     }
   } else if (verts.length === 5 || verts.length === 6) {
     const err = polyErrors(samples, verts, diag, true);
-    if (err.rms < 0.035 && err.rms < ellipseErr.rms * 0.78) {
+    const rectVerts = [
+      [minX, minY],
+      [maxX, minY],
+      [maxX, maxY],
+      [minX, maxY],
+    ];
+    const rectRms = polyErrors(samples, rectVerts, diag, true).rms;
+    if (rectRms <= 0.045 && rectRms <= err.rms * 1.35 && rectRms <= ellipseErr.rms * 1.05) {
+      const ratio = Math.min(w, h) / Math.max(w, h);
+      const isSquare = ratio >= 0.88;
+      let rect = [minX, minY, maxX, maxY];
+      if (isSquare) {
+        const side = (w + h) / 2;
+        rect = [bx - side / 2, by - side / 2, bx + side / 2, by + side / 2];
+      }
+      polyRms = rectRms;
+      polyCandidate = { kind: "square", rect: rect.map(roundPt), shapeName: isSquare ? "Square" : "Rectangle" };
+    } else if (err.rms < 0.035 && err.rms < ellipseErr.rms * 0.78) {
       polyRms = err.rms;
       polyCandidate = makeClosedInkShape(verts, "Polygon");
     }
@@ -697,16 +721,17 @@ function recognizeClosedShape(loop) {
 
   // --- Arbitration ---
   if (polyCandidate) {
+    const isRectOrSquare = polyCandidate.shapeName === "Rectangle" || polyCandidate.shapeName === "Square";
     if (verts.length === 5 || verts.length === 6) {
+      return polyCandidate;
+    }
+    const effectiveRms = isRectOrSquare ? Math.min(polyRms, polyCompareRms) : polyRms;
+    if (isRectOrSquare && effectiveRms <= ellipseErr.rms * 1.05) {
       return polyCandidate;
     }
     if (polyRms < ellipseErr.rms * 0.92) {
       return polyCandidate;
     }
-    if (ellipseErr.rms <= polyRms) {
-      return ellipseCandidate;
-    }
-    // Slight preference for circles/ovals when errors are virtually tied.
     return ellipseCandidate;
   }
 

@@ -454,32 +454,12 @@ function mountBar() {
     onmousedown: (event) => event.preventDefault(),
     onclick: () => hostCommand("redo"),
   });
-  const saveDot = h("span", { className: "pdf-pencil-dot", "aria-hidden": "true" });
-  const saveBtn = iconNode("button", ICON.save, {
-    type: "button",
-    className: "pdf-pencil-btn pdf-pencil-save",
-    title: "Save / Sync",
-    "aria-label": "Save and sync",
-    onmousedown: (event) => event.preventDefault(),
-    onclick: () => hostCommand("workbench.action.files.save"),
-  });
-  saveBtn.append(saveDot);
-
-  let bakeBtn = null;
+  let saveBtn = null;
+  let saveDot = null;
   let refreshBtn = null;
   let filesBtn;
   let wsNameEl = null;
   if (globalThis.__PDF_STUDIO_WEB__) {
-    const bakeDot = h("span", { className: "pdf-pencil-dot", "aria-hidden": "true" });
-    bakeBtn = iconNode("button", ICON.bakePdf, {
-      type: "button",
-      className: "pdf-pencil-btn pdf-pencil-bake",
-      title: "Embed annotations into real PDF",
-      "aria-label": "Embed annotations into real PDF",
-      onmousedown: (event) => event.preventDefault(),
-      onclick: () => window.pdfStudio?.invoke("shell:bake-pdf"),
-    });
-    bakeBtn.append(bakeDot);
     const refreshDot = h("span", { className: "pdf-pencil-dot", "aria-hidden": "true" });
     refreshBtn = iconNode("button", ICON.refresh, {
       type: "button",
@@ -515,6 +495,16 @@ function mountBar() {
       }
     });
   } else {
+    saveDot = h("span", { className: "pdf-pencil-dot", "aria-hidden": "true" });
+    saveBtn = iconNode("button", ICON.save, {
+      type: "button",
+      className: "pdf-pencil-btn pdf-pencil-save",
+      title: "Save / Sync",
+      "aria-label": "Save and sync",
+      onmousedown: (event) => event.preventDefault(),
+      onclick: () => hostCommand("workbench.action.files.save"),
+    });
+    saveBtn.append(saveDot);
     let holdTimer = 0;
     let held = false;
     filesBtn = iconNode("button", ICON.folder, {
@@ -541,7 +531,7 @@ function mountBar() {
     });
   }
 
-  barEl.append(undoBtn, redoBtn, saveBtn, ...(bakeBtn ? [bakeBtn] : []), ...(refreshBtn ? [refreshBtn] : []), filesBtn);
+  barEl.append(undoBtn, redoBtn, ...(saveBtn ? [saveBtn] : []), ...(refreshBtn ? [refreshBtn] : []), filesBtn);
   barEl._toolButtons = toolButtons;
   barEl._swatches = swatches;
   barEl._customSwatch = customSwatch;
@@ -551,7 +541,6 @@ function mountBar() {
   barEl._palmLockBtn = palmLockBtn;
   barEl._saveBtn = saveBtn;
   barEl._saveDot = saveDot;
-  barEl._bakeBtn = bakeBtn;
   barEl._refreshBtn = refreshBtn;
 
   document.body.append(barEl);
@@ -626,26 +615,17 @@ function refreshBar() {
       : "Palm lock OFF (tap to block 1-finger scroll while writing)";
   }
 
-  barEl._saveBtn.dataset.sync = syncState.syncing ? "syncing" : syncState.offline ? "offline" : syncState.dirty ? "dirty" : "clean";
-  barEl._saveBtn.title = syncState.syncing
-    ? "Syncing…"
-    : syncState.offline
-      ? syncState.dirty
-        ? "Offline — changes saved locally"
-        : "Offline"
-      : syncState.dirty
-        ? "Unsaved changes — tap to save"
-        : "Saved";
-
-  if (barEl._bakeBtn) {
-    barEl._bakeBtn.dataset.unbaked = syncState.unbaked ? "true" : "";
-    barEl._bakeBtn.classList.toggle("baking", Boolean(syncState.baking));
-    barEl._bakeBtn.disabled = !syncState.isDrive || Boolean(syncState.baking);
-    barEl._bakeBtn.title = syncState.baking
-      ? "Embedding annotations into PDF…"
-      : syncState.unbaked
-        ? "Embed synced annotations into real PDF"
-        : "Embed annotations into real PDF";
+  if (barEl._saveBtn) {
+    barEl._saveBtn.dataset.sync = syncState.syncing ? "syncing" : syncState.offline ? "offline" : syncState.dirty ? "dirty" : "clean";
+    barEl._saveBtn.title = syncState.syncing
+      ? "Syncing…"
+      : syncState.offline
+        ? syncState.dirty
+          ? "Offline — changes saved locally"
+          : "Offline"
+        : syncState.dirty
+          ? "Unsaved changes — tap to save"
+          : "Saved";
   }
 
   if (barEl._refreshBtn) {
