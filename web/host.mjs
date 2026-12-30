@@ -4,6 +4,12 @@
  * `resources/viewer/*` code runs unchanged in iPad Safari, with IndexedDB offline caching
  * and direct Google Drive REST API v3 sync.
  */
+import {
+  collectBakedImageIds,
+  hydrateSidecarImages,
+  mergeAnnotationLists,
+  stripBakedImagesForSidecar,
+} from "./pdf-helpers.mjs";
 import * as gdrive from "./gdrive.mjs";
 import {
   deleteCachedFile,
@@ -363,6 +369,11 @@ class BrowserPdfDoc {
     this.sidecarDriveModifiedTime = meta.sidecarDriveModifiedTime ?? null;
     this.unbaked = Boolean(meta.unbaked);
     this.pdfBytesDirty = Boolean(meta.pdfBytesDirty);
+    this.bakedImageIds = new Set(
+      Array.isArray(meta.bakedImageIds)
+        ? meta.bakedImageIds
+        : collectBakedImageIds(parsed.annotations),
+    );
     this.readOnly = parsed.readOnly;
     this.state = {
       baseBytes: baseBytes instanceof Uint8Array ? baseBytes : new Uint8Array(baseBytes),
@@ -464,6 +475,7 @@ class BrowserPdfDoc {
       annotations: cloneAnnotations(parsed.annotations),
       formData: null,
     };
+    this.bakedImageIds = collectBakedImageIds(parsed.annotations);
     this.baseAnnotations = cloneAnnotations(this.state.annotations);
     this.revision += 1;
     this.dirty = true;
@@ -641,6 +653,7 @@ function buildCachedRecord(doc, overrides = {}) {
     sidecarDriveModifiedTime: doc.sidecarDriveModifiedTime ?? null,
     unbaked: Boolean(doc.unbaked),
     pdfBytesDirty: Boolean(doc.pdfBytesDirty),
+    bakedImageIds: [...(doc.bakedImageIds ?? [])],
     dirty: Boolean(doc.dirty),
     ...overrides,
   };
@@ -658,6 +671,7 @@ function buildDraftRecord(doc, overrides = {}) {
     sidecarDriveModifiedTime: doc.sidecarDriveModifiedTime ?? null,
     unbaked: Boolean(doc.unbaked),
     pdfBytesDirty: Boolean(doc.pdfBytesDirty),
+    bakedImageIds: [...(doc.bakedImageIds ?? [])],
     dirty: Boolean(doc.dirty),
     updatedAt: Date.now(),
     ...overrides,
@@ -742,7 +756,8 @@ function autosaveDriveSidecar(filePath) {
           (!remoteSc.pageCount || !doc.pageCount || remoteSc.pageCount === doc.pageCount)
         ) {
           const { mergeAnnotationLists } = await getPdfEngine();
-          const merged = mergeAnnotationLists(doc.baseAnnotations, localAnnotations, remoteSc.annotations);
+          const hydratedRemote = hydrateSidecarImages(remoteSc.annotations, localAnnotations, doc.baseAnnotations);
+          const merged = mergeAnnotationLists(doc.baseAnnotations, localAnnotations, hydratedRemote);
           annotationsToWrite = merged.annotations;
           mergedWithRemote = merged.changedFromLocal;
         }
@@ -756,7 +771,7 @@ function autosaveDriveSidecar(filePath) {
         unbaked: true,
         pdfModifiedTime: doc.modifiedTime ?? null,
         pageCount: doc.pageCount ?? null,
-        annotations: cloneAnnotations(annotationsToWrite),
+        annotations: stripBakedImagesForSidecar(annotationsToWrite, doc.bakedImageIds),
       };
       const uploaded = await gdrive.uploadSidecar(parentId, doc.name, payload, {
         sidecarId: doc.sidecarId ?? remoteSidecar?.id ?? null,
@@ -1120,7 +1135,7 @@ async function downloadAndCacheDriveDoc(filePath, baseMeta = {}, { interactive =
         (!sc.pageCount || !parsed.pageCount || sc.pageCount === parsed.pageCount) &&
         (!modifiedTime || (sc.updatedAt && isRemoteNewer(sc.updatedAt, modifiedTime)) || (sc.updatedBy === "ipad" && sidecarMeta.modifiedTime && !isRemoteNewer(modifiedTime, sidecarMeta.modifiedTime)))
       ) {
-        annotations = sc.annotations;
+        annotations = hydrateSidecarImages(sc.annotations, parsed.annotations);
         sidecarUpdatedAt = sc.updatedAt ?? sidecarMeta.modifiedTime ?? null;
         unbaked = sc.unbaked !== false;
       } else if (sc?.updatedAt) {
@@ -1187,7 +1202,8 @@ async function checkFileFreshness(filePath, { autoReload = true, silent = true }
       const pagesMatch = !sc?.pageCount || !doc.pageCount || sc.pageCount === doc.pageCount;
       if (sc && Array.isArray(sc.annotations) && pagesMatch) {
         if (autoReload && !doc.dirty && filePath === activeFile && activePointerCount === 0) {
-          await applyAnnotationsInPlace(filePath, doc, sc.annotations, {
+          const hydratedSc = hydrateSidecarImages(sc.annotations, doc.state.annotations, doc.baseAnnotations);
+          await applyAnnotationsInPlace(filePath, doc, hydratedSc, {
             sidecarId: sidecarMeta.id,
             sidecarUpdatedAt: sc.updatedAt ?? sidecarMeta.modifiedTime ?? null,
             sidecarDriveModifiedTime: sidecarMeta.modifiedTime ?? null,
@@ -1313,7 +1329,7 @@ async function refreshActiveFileFromDrive({ interactive = true } = {}) {
       if (sidecarMeta?.id && (!pdfNewer || isSidecarNewer(sidecarMeta, doc.sidecarDriveModifiedTime))) {
         const sc = await gdrive.downloadSidecar(sidecarMeta.id, { interactive: false }).catch(() => null);
         if (sc && Array.isArray(sc.annotations) && (!sc.pageCount || !doc.pageCount || sc.pageCount === doc.pageCount)) {
-          remoteAnnotations = sc.annotations;
+          remoteAnnotations = hydrateSidecarImages(sc.annotations, doc.state.annotations, doc.baseAnnotations);
         }
       }
       let baseDoc = doc;
@@ -1337,7 +1353,7 @@ async function refreshActiveFileFromDrive({ interactive = true } = {}) {
           updatedBy: "ipad",
           pdfModifiedTime: baseDoc.modifiedTime ?? null,
           pageCount: baseDoc.pageCount ?? null,
-          annotations: cloneAnnotations(merged.annotations),
+          annotations: stripBakedImagesForSidecar(merged.annotations, baseDoc.bakedImageIds),
         };
         let uploaded = null;
         if (parentId) {
@@ -1373,7 +1389,8 @@ async function refreshActiveFileFromDrive({ interactive = true } = {}) {
     if (!pdfNewer && sidecarMeta?.id) {
       const sc = await gdrive.downloadSidecar(sidecarMeta.id, { interactive: false }).catch(() => null);
       if (sc && Array.isArray(sc.annotations) && (!sc.pageCount || !doc.pageCount || sc.pageCount === doc.pageCount)) {
-        await applyAnnotationsInPlace(doc.id, doc, sc.annotations, {
+        const hydratedSc = hydrateSidecarImages(sc.annotations, doc.state.annotations, doc.baseAnnotations);
+        await applyAnnotationsInPlace(doc.id, doc, hydratedSc, {
           sidecarId: sidecarMeta.id,
           sidecarUpdatedAt: sc.updatedAt ?? sidecarMeta.modifiedTime ?? null,
           sidecarDriveModifiedTime: sidecarMeta.modifiedTime ?? null,
@@ -1440,6 +1457,7 @@ async function buildDocFromCached(filePath, cached, mergedMeta = {}, { parsePdfI
           : parsed.annotations,
       unbaked: Boolean(cached.unbaked),
       pdfBytesDirty: Boolean(cached.pdfBytesDirty),
+      ...(Array.isArray(cached.bakedImageIds) ? { bakedImageIds: cached.bakedImageIds } : {}),
     },
     bytes,
     parsed,
@@ -1490,10 +1508,11 @@ async function fetchOrLoadDoc(filePath, meta = {}) {
             const pagesMatch = !sc?.pageCount || !cached.pageCount || sc.pageCount === cached.pageCount;
             const sidecarCoversPdf = !pdfNewer || (sc?.updatedAt && !isRemoteNewer(remoteMeta?.modifiedTime, sc.updatedAt));
             if (sc && Array.isArray(sc.annotations) && pagesMatch && sidecarCoversPdf) {
+              const hydratedSc = hydrateSidecarImages(sc.annotations, cached.annotations, cached.baseAnnotations);
               const doc = await buildDocFromCached(filePath, {
                 ...cached,
                 parentId,
-                annotations: sc.annotations,
+                annotations: hydratedSc,
                 sidecarId: sidecarMeta.id,
                 sidecarUpdatedAt: sc.updatedAt ?? sidecarMeta.modifiedTime ?? null,
                 sidecarDriveModifiedTime: sidecarMeta.modifiedTime ?? null,
@@ -1625,7 +1644,8 @@ async function runBakeDoc(doc, { interactive = true, silent = false, snapshot = 
         const sc = await gdrive.downloadSidecar(remoteSidecar.id, { interactive: false }).catch(() => null);
         if (sc && Array.isArray(sc.annotations) && (!sc.pageCount || !doc.pageCount || sc.pageCount === doc.pageCount)) {
           const { mergeAnnotationLists } = await getPdfEngine();
-          const merged = mergeAnnotationLists(doc.baseAnnotations, doc.state.annotations, sc.annotations);
+          const hydratedSc = hydrateSidecarImages(sc.annotations, doc.state.annotations, doc.baseAnnotations);
+          const merged = mergeAnnotationLists(doc.baseAnnotations, doc.state.annotations, hydratedSc);
           doc.state.annotations = merged.annotations;
           doc.sidecarId = remoteSidecar.id;
           doc.sidecarDriveModifiedTime = remoteSidecar.modifiedTime ?? doc.sidecarDriveModifiedTime;
@@ -1668,6 +1688,7 @@ async function runBakeDoc(doc, { interactive = true, silent = false, snapshot = 
     const nextModifiedTime = uploaded?.modifiedTime ?? remoteMeta?.modifiedTime ?? new Date().toISOString();
     doc.modifiedTime = nextModifiedTime;
     doc.baseAnnotations = cloneAnnotations(annotationsToBake);
+    doc.bakedImageIds = collectBakedImageIds(annotationsToBake);
     remoteNewerFiles.delete(doc.id);
 
     if (doc.revision === targetRev) {
@@ -1684,7 +1705,7 @@ async function runBakeDoc(doc, { interactive = true, silent = false, snapshot = 
           unbaked: false,
           pdfModifiedTime: nextModifiedTime,
           pageCount: doc.pageCount ?? null,
-          annotations: cloneAnnotations(annotationsToBake),
+          annotations: stripBakedImagesForSidecar(annotationsToBake, doc.bakedImageIds),
         };
         const scRes = await gdrive
           .uploadSidecar(parentId, doc.name, scPayload, { sidecarId: doc.sidecarId, interactive: false })
@@ -1793,7 +1814,7 @@ async function saveActiveFile() {
           unbaked: true,
           pdfModifiedTime: doc.modifiedTime ?? null,
           pageCount: doc.pageCount ?? null,
-          annotations: cloneAnnotations(doc.state.annotations),
+          annotations: stripBakedImagesForSidecar(doc.state.annotations, doc.bakedImageIds),
         };
         doc.dirty = true;
         doc.unbaked = true;
@@ -1820,9 +1841,10 @@ async function saveActiveFile() {
               (!remoteSc.pageCount || !doc.pageCount || remoteSc.pageCount === doc.pageCount)
             ) {
               const { mergeAnnotationLists } = await getPdfEngine();
-              const merged = mergeAnnotationLists(doc.baseAnnotations, doc.state.annotations, remoteSc.annotations);
+              const hydratedRemote = hydrateSidecarImages(remoteSc.annotations, doc.state.annotations, doc.baseAnnotations);
+              const merged = mergeAnnotationLists(doc.baseAnnotations, doc.state.annotations, hydratedRemote);
               doc.state.annotations = merged.annotations;
-              payload.annotations = cloneAnnotations(merged.annotations);
+              payload.annotations = stripBakedImagesForSidecar(merged.annotations, doc.bakedImageIds);
               mergedWithRemote = merged.changedFromLocal;
             }
           } else if (!remoteSidecar) {
@@ -1838,7 +1860,8 @@ async function saveActiveFile() {
                 doc.state.annotations = merged.annotations;
                 doc.modifiedTime = remoteMeta.modifiedTime;
                 doc.pageCount = remoteParsed.pageCount ?? doc.pageCount;
-                payload.annotations = cloneAnnotations(merged.annotations);
+                doc.bakedImageIds = collectBakedImageIds(remoteParsed.annotations);
+                payload.annotations = stripBakedImagesForSidecar(merged.annotations, doc.bakedImageIds);
                 payload.pdfModifiedTime = remoteMeta.modifiedTime;
                 payload.pageCount = doc.pageCount ?? null;
                 mergedWithRemote = merged.changedFromLocal;
@@ -1940,16 +1963,18 @@ async function syncOfflineFiles() {
             (!remoteSc.pageCount || !item.pageCount || remoteSc.pageCount === item.pageCount)
           ) {
             const { mergeAnnotationLists } = await getPdfEngine();
+            const hydratedRemote = hydrateSidecarImages(remoteSc.annotations, item.annotations, item.baseAnnotations);
             const merged = mergeAnnotationLists(
               Array.isArray(item.baseAnnotations) ? item.baseAnnotations : null,
               item.annotations,
-              remoteSc.annotations,
+              hydratedRemote,
             );
             mergedAnnotations = merged.annotations;
             changedFromLocal = merged.changedFromLocal;
           }
         }
         const nowIso = new Date().toISOString();
+        const itemBakedIds = new Set(Array.isArray(item.bakedImageIds) ? item.bakedImageIds : []);
         const payload = {
           version: 1,
           fileName: item.name,
@@ -1958,7 +1983,7 @@ async function syncOfflineFiles() {
           unbaked: true,
           pdfModifiedTime: item.modifiedTime ?? null,
           pageCount: item.pageCount ?? null,
-          annotations: mergedAnnotations,
+          annotations: stripBakedImagesForSidecar(mergedAnnotations, itemBakedIds),
         };
         const uploaded = await gdrive.uploadSidecar(parentId, item.name, payload, {
           sidecarId: item.sidecarId ?? remoteSidecar?.id ?? null,
