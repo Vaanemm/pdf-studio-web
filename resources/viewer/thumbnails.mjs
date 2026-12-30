@@ -100,7 +100,7 @@ function runInsertPage(anchor, position, opts) {
   hostCommand("pdf-editor.insertPage", safeAnchor, position, payload);
 }
 
-function openAddPagePopover(anchorEl, targetPage = null) {
+export function openAddPagePopover(anchorEl, targetPage = null) {
   if (model.readOnlyReason()) {
     return;
   }

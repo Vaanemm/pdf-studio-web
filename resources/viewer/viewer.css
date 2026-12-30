@@ -900,12 +900,12 @@ body.pdf-studio-minimal .pdf-pencil-bar {
   padding-inline: 4px 8px;
 }
 
-#pdfToolbar {
+:is(#pdfToolbar, #pdfAddPageGroup) {
   gap: 1px;
   align-items: center;
 }
 
-#pdfToolbar .toolbarButton {
+:is(#pdfToolbar, #pdfAddPageGroup) .toolbarButton {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -913,20 +913,20 @@ body.pdf-studio-minimal .pdf-pencil-bar {
 }
 
 /* These buttons hold inline SVG, so pdf.js's mask-image icon placeholder is switched off. */
-#pdfToolbar .toolbarButton::before {
+:is(#pdfToolbar, #pdfAddPageGroup) .toolbarButton::before {
   content: none;
 }
 
-#pdfToolbar .toolbarButton > svg {
+:is(#pdfToolbar, #pdfAddPageGroup) .toolbarButton > svg {
   width: 16px;
   height: 16px;
 }
 
-#pdfToolbar .toolbarButton.toggled {
+:is(#pdfToolbar, #pdfAddPageGroup) .toolbarButton.toggled {
   background-color: var(--toggled-btn-bg-color, rgb(0 0 0 / 0.15));
 }
 
-#pdfToolbar .toolbarButton:disabled {
+:is(#pdfToolbar, #pdfAddPageGroup) .toolbarButton:disabled {
   opacity: 0.4;
 }
 
@@ -934,19 +934,19 @@ body.pdf-studio-minimal .pdf-pencil-bar {
   display: none;
 }
 
-#pdfToolbar .pdf-split {
+:is(#pdfToolbar, #pdfAddPageGroup) .pdf-split {
   display: inline-flex;
   gap: 1px;
 }
 
-#pdfToolbar .pdf-chevron {
+:is(#pdfToolbar, #pdfAddPageGroup) .pdf-chevron {
   width: 14px;
   min-width: 14px;
   padding: 0;
   margin-inline-start: -2px;
 }
 
-#pdfToolbar .pdf-chevron > svg {
+:is(#pdfToolbar, #pdfAddPageGroup) .pdf-chevron > svg {
   width: 10px;
   height: 10px;
 }

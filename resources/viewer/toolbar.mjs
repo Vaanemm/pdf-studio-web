@@ -4,11 +4,12 @@
  */
 import * as model from "./annotations.mjs";
 import { markSelection, snapshotSelection } from "./commands.mjs";
-import { ICON, h, hexToRgb, iconNode, pdfApp, recentColors, rememberColor, rgbToHex } from "./core.mjs";
+import { ICON, h, hexToRgb, iconNode, pdfApp, pdfViewer, recentColors, rememberColor, rgbToHex } from "./core.mjs";
 import { bbox, defaultArchControl, markStrokes, quadraticExtremaPoints } from "./geometry.mjs";
 import { askSignature, commitTextBox, isTyping, pickPicture, storedSignature } from "./insert.mjs";
 import { LINE_HEIGHT, baseViewport, fontStack, preview, verticalColumns } from "./layers.mjs";
 import { setupSidebar, toggleSidebar } from "./sidebar.mjs";
+import { addPageWithCurrentTemplate, openAddPagePopover } from "./thumbnails.mjs";
 import { FONT_FAMILIES, FONT_SIZES, MARKER_HEIGHTS, MARK_STYLES, MARK_WIDTHS, STROKE_WIDTHS, TEXT_MARKS, TOOL_GROUPS, activeTool, chooseTool, isSticky, lastInGroup, lastStyledTool, onToolChange, paletteFor, setSticky, setToolStyle, toolStyle } from "./tools.mjs";
 import { closeMenu, openPopover } from "./ui.mjs";
 
@@ -47,6 +48,8 @@ const BUTTON_GROUPS = { cursor: ["select", "hand", "lasso"], ...TOOL_GROUPS };
 /** Buttons whose icon and pressed state follow the active tool. */
 const trackedButtons = [];
 let colorButton;
+let addPageMain;
+let addPageOpts;
 
 /** Build the toolbar into pdf.js's right-hand toolbar area and keep it in step with tools and model. */
 export function setupToolbar() {
@@ -73,6 +76,19 @@ export function setupToolbar() {
     commentsButton,
   );
   document.getElementById("toolbarViewerRight").prepend(toolbar);
+  addPageMain = barButton(ICON.filePlus, "Add page after current page (⌥N)", () => addPageWithCurrentTemplate(), { id: "pdfAddPageButton" });
+  addPageOpts = barButton(ICON.chevron, "Add page options", () => openAddPagePopover(addPageMain), {
+    id: "pdfAddPageOptions",
+    className: "toolbarButton pdf-tool-button pdf-chevron",
+    "aria-haspopup": "dialog",
+  });
+  const addPageGroup = h(
+    "div",
+    { id: "pdfAddPageGroup", className: "toolbarHorizontalGroup", role: "group", "aria-label": "Add page" },
+    h("div", { className: "verticalToolbarSeparator" }),
+    h("div", { className: "pdf-split" }, addPageMain, addPageOpts),
+  );
+  document.getElementById("toolbarViewerLeft")?.append(addPageGroup);
   const collapsible = [colorButton, ...toolbar.querySelectorAll(':scope > .pdf-split:has([data-group="cursor"]), .pdf-cursor-separator')];
   // Refit when the bar resizes and when pdf.js's own groups widen after load (page count, zoom names); the right
   // group, which collapsing narrows, is left out so that refitting cannot trigger itself.
@@ -256,6 +272,13 @@ function refresh() {
   document.querySelectorAll("#pdfToolbar .pdf-tool-button:not([data-always])").forEach((node) => {
     node.disabled = readOnly;
   });
+  const canAddPage = !readOnly && Boolean(pdfViewer()?.pdfDocument);
+  if (addPageMain) {
+    addPageMain.disabled = !canAddPage;
+  }
+  if (addPageOpts) {
+    addPageOpts.disabled = !canAddPage;
+  }
   const target = styleTarget();
   const color = target.id ? (rgbToHex(model.find(target.id).color) ?? "transparent") : toolStyle(target.tool).color;
   colorButton.style.setProperty("--pdf-swatch", color);
