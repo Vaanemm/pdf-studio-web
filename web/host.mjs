@@ -18,8 +18,99 @@ import {
 } from "./storage.mjs";
 
 let pdfEnginePromise = null;
+let pdfWorker = null;
+let pdfWorkerFailed = false;
+let pdfWorkerSeq = 1;
+const pdfWorkerPending = new Map();
+
+function resetPdfWorker(err) {
+  const prev = pdfWorker;
+  pdfWorker = null;
+  if (prev) {
+    try {
+      prev.terminate();
+    } catch {
+      // ignore
+    }
+  }
+  const error = err instanceof Error ? err : new Error(err || "PDF worker crashed");
+  for (const entry of pdfWorkerPending.values()) {
+    entry.reject(error);
+  }
+  pdfWorkerPending.clear();
+}
+
+function getPdfWorker() {
+  if (pdfWorker) {
+    return pdfWorker;
+  }
+  if (pdfWorkerFailed || typeof Worker !== "function") {
+    return null;
+  }
+  try {
+    const worker = new Worker(new URL("./pdf-worker.mjs", import.meta.url), { type: "module" });
+    worker.addEventListener("message", (event) => {
+      const { id, ok, result, error } = event.data ?? {};
+      const entry = pdfWorkerPending.get(id);
+      if (!entry) return;
+      pdfWorkerPending.delete(id);
+      if (ok) {
+        entry.resolve(result);
+      } else {
+        entry.reject(new Error(error || "PDF worker error"));
+      }
+    });
+    worker.addEventListener("error", (event) => {
+      const hadNoSuccess = pdfWorkerSeq <= 2;
+      if (hadNoSuccess) {
+        pdfWorkerFailed = true;
+      }
+      resetPdfWorker(event?.message || "PDF worker failed");
+    });
+    pdfWorker = worker;
+    return worker;
+  } catch {
+    pdfWorkerFailed = true;
+    return null;
+  }
+}
+
+function callPdfWorker(op, args) {
+  const worker = getPdfWorker();
+  if (!worker) {
+    return import("./pdf-engine.mjs").then((engine) => engine[op](...args));
+  }
+  const id = pdfWorkerSeq++;
+  return new Promise((resolve, reject) => {
+    pdfWorkerPending.set(id, { resolve, reject });
+    try {
+      worker.postMessage({ id, op, args });
+    } catch (err) {
+      pdfWorkerPending.delete(id);
+      pdfWorkerFailed = true;
+      resetPdfWorker(err);
+      import("./pdf-engine.mjs").then((engine) => engine[op](...args)).then(resolve, reject);
+    }
+  });
+}
+
 function getPdfEngine() {
-  return (pdfEnginePromise ??= import("./pdf-engine.mjs"));
+  return (pdfEnginePromise ??= import("./pdf-helpers.mjs").then(({ mergeAnnotationLists, pageAfter }) => {
+    if (typeof Worker !== "function" || pdfWorkerFailed) {
+      return import("./pdf-engine.mjs");
+    }
+    return {
+      mergeAnnotationLists,
+      pageAfter,
+      parsePdf: (...args) => callPdfWorker("parsePdf", args),
+      mergeAnnotations: (...args) => callPdfWorker("mergeAnnotations", args),
+      deletePages: (...args) => callPdfWorker("deletePages", args),
+      rotatePages: (...args) => callPdfWorker("rotatePages", args),
+      perform: (...args) => callPdfWorker("perform", args),
+      createPdf: (...args) => callPdfWorker("createPdf", args),
+      insertPageWithTemplate: (...args) => callPdfWorker("insertPageWithTemplate", args),
+    };
+  }));
 }
 
 globalThis.__PDF_STUDIO_FONTS_BASE__ = "./resources/fonts/";
