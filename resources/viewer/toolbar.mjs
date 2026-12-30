@@ -17,6 +17,7 @@ import { closeMenu, openPopover } from "./ui.mjs";
 const TOOL_LABELS = {
   select: "Select",
   hand: "Hand (pan)",
+  lasso: "Lasso select",
   note: "Add sticky note",
   freetext: "Add text box",
   image: "Add image",
@@ -40,8 +41,8 @@ const TOOL_LABELS = {
 const GROUP_LABELS = { cursor: "Select or pan", markup: "Text markup", draw: "Drawing tools", insert: "Text, image and signature" };
 /** pdf.js's id for its grab-to-pan cursor tool (0 is its text select tool). */
 const PDFJS_HAND = 1;
-/** One button covers Select and Hand; it shows the hand icon only while panning is active. */
-const BUTTON_GROUPS = { cursor: ["select", "hand"], ...TOOL_GROUPS };
+/** One button covers Select, Hand and Lasso. */
+const BUTTON_GROUPS = { cursor: ["select", "hand", "lasso"], ...TOOL_GROUPS };
 
 /** Buttons whose icon and pressed state follow the active tool. */
 const trackedButtons = [];
@@ -96,7 +97,7 @@ export function setupToolbar() {
 /** The tool a group's button stands for: the active tool when it is in the group, else the group's last used one. */
 function groupFace(group) {
   if (group === "cursor") {
-    return activeTool() === "hand" ? "hand" : "select";
+    return activeTool() === "hand" ? "hand" : activeTool() === "lasso" ? "lasso" : "select";
   }
   return BUTTON_GROUPS[group].includes(activeTool()) ? activeTool() : (lastInGroup(group) ?? BUTTON_GROUPS[group][0]);
 }

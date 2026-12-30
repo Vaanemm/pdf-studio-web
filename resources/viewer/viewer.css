@@ -354,7 +354,7 @@ button.pdf-status-pill:hover {
 
 /* One cursor per tool: pen, highlighter, crosshair for anything placed or dragged out,
    I-beam for text boxes and line marks. */
-#viewerContainer:is(.pdf-tool-note, .pdf-tool-shape, .pdf-tool-line, .pdf-tool-arrow, .pdf-tool-square, .pdf-tool-circle, .pdf-tool-image, .pdf-tool-signature, .pdf-tool-check, .pdf-tool-cross, .pdf-tool-dot) :is(.page, .page *) {
+#viewerContainer:is(.pdf-tool-note, .pdf-tool-lasso, .pdf-tool-shape, .pdf-tool-line, .pdf-tool-arrow, .pdf-tool-square, .pdf-tool-circle, .pdf-tool-image, .pdf-tool-signature, .pdf-tool-check, .pdf-tool-cross, .pdf-tool-dot) :is(.page, .page *) {
   cursor: crosshair;
 }
 
@@ -382,8 +382,117 @@ button.pdf-status-pill:hover {
 }
 
 /* While a dragging tool is active, the page text cannot be selected. */
-#viewerContainer:is(.pdf-tool-ink, .pdf-tool-shape, .pdf-tool-marker, .pdf-tool-eraser, .pdf-tool-line, .pdf-tool-arrow, .pdf-tool-square, .pdf-tool-circle, .pdf-tool-note, .pdf-tool-image, .pdf-tool-signature, .pdf-tool-check, .pdf-tool-cross, .pdf-tool-dot) .textLayer {
+#viewerContainer:is(.pdf-tool-ink, .pdf-tool-lasso, .pdf-tool-shape, .pdf-tool-marker, .pdf-tool-eraser, .pdf-tool-line, .pdf-tool-arrow, .pdf-tool-square, .pdf-tool-circle, .pdf-tool-note, .pdf-tool-image, .pdf-tool-signature, .pdf-tool-check, .pdf-tool-cross, .pdf-tool-dot) .textLayer {
   user-select: none;
+}
+
+/* --- Lasso selection tool ---------------------------------------------------------- */
+
+.pdf-lasso-trail {
+  fill: rgba(10, 132, 255, 0.08);
+  stroke: #0a84ff;
+  stroke-width: 2px;
+  stroke-dasharray: 6 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.pdf-outline.lasso-member {
+  border: 1px dashed color-mix(in srgb, var(--pdf-accent) 45%, transparent);
+}
+
+.pdf-lasso-frame {
+  position: absolute;
+  margin: -4px;
+  padding: 3px;
+  box-sizing: content-box;
+  border: 1.5px dashed light-dark(#0066ff, #0a84ff);
+  border-radius: 5px;
+  background: rgba(10, 132, 255, 0.04);
+  pointer-events: none;
+}
+
+.pdf-handle.pdf-lasso-handle {
+  width: 12px;
+  height: 12px;
+  margin: -7px 0 0 -7px;
+  border: 2px solid light-dark(#0066ff, #0a84ff);
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  touch-action: none;
+}
+
+.pdf-handle.pdf-lasso-handle::before {
+  content: "";
+  position: absolute;
+  inset: -9px;
+}
+
+.pdf-handle.pdf-lasso-handle.pdf-lasso-side {
+  width: 10px;
+  height: 10px;
+  margin: -6px 0 0 -6px;
+}
+
+.pdf-handle.pdf-lasso-handle[data-lasso-handle="nw"],
+.pdf-handle.pdf-lasso-handle[data-lasso-handle="se"] {
+  cursor: nwse-resize;
+}
+
+.pdf-handle.pdf-lasso-handle[data-lasso-handle="ne"],
+.pdf-handle.pdf-lasso-handle[data-lasso-handle="sw"] {
+  cursor: nesw-resize;
+}
+
+.pdf-handle.pdf-lasso-handle[data-lasso-handle="n"],
+.pdf-handle.pdf-lasso-handle[data-lasso-handle="s"] {
+  cursor: ns-resize;
+}
+
+.pdf-handle.pdf-lasso-handle[data-lasso-handle="e"],
+.pdf-handle.pdf-lasso-handle[data-lasso-handle="w"] {
+  cursor: ew-resize;
+}
+
+.pdf-lasso-bar,
+.pdf-lasso-paste {
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 999px;
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.16));
+  background: light-dark(rgba(255, 255, 255, 0.96), rgba(34, 34, 38, 0.96));
+  color: light-dark(#1d1d1f, #f2f2f7);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+}
+
+:is(.pdf-lasso-bar, .pdf-lasso-paste) .pdf-icon-button {
+  min-width: 34px;
+  height: 34px;
+  border-radius: 999px;
+}
+
+.pdf-lasso-paste .pdf-icon-button.labeled {
+  padding: 0 12px 0 10px;
+  gap: 6px;
+  font: 600 13px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+}
+
+.pdf-lasso-style-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px;
+}
+
+.pdf-lasso-swatch-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 /* --- Floating Apple Pencil / touch pill bar (top-docked for iPad & pen devices) ------- */

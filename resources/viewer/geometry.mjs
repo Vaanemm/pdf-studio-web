@@ -623,3 +623,195 @@ export function lineToHighlightQuad(x1, y1, x2, y2, height) {
     bx - nx * half, by - ny * half,
   ].map(roundPt);
 }
+
+// --- Lasso hit-testing ------------------------------------------------------------------
+
+/** Standard even-odd ray-casting test over a flat `[x0, y0, x1, y1, ...]` closed polygon. */
+export function pointInPolygon(px, py, flatPoly) {
+  if (!flatPoly || flatPoly.length < 6) {
+    return false;
+  }
+  let inside = false;
+  const n = flatPoly.length - (flatPoly.length % 2);
+  for (let i = 0, j = n - 2; i < n; j = i, i += 2) {
+    const xi = flatPoly[i];
+    const yi = flatPoly[i + 1];
+    const xj = flatPoly[j];
+    const yj = flatPoly[j + 1];
+    const intersects = (yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+    if (intersects) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/** Sample vertices and intermediate points every `step` PDF points along a flat polyline. */
+export function sampleSegmentPoints(flatPoints, closed = false, step = 4) {
+  const pts = [];
+  if (!flatPoints || flatPoints.length < 2) {
+    return pts;
+  }
+  const n = flatPoints.length - (flatPoints.length % 2);
+  if (n === 2) {
+    return [[flatPoints[0], flatPoints[1]]];
+  }
+  const segCount = closed ? n / 2 : n / 2 - 1;
+  for (let i = 0; i < segCount; i++) {
+    const ax = flatPoints[i * 2];
+    const ay = flatPoints[i * 2 + 1];
+    const j = (i + 1) % (n / 2);
+    const bx = flatPoints[j * 2];
+    const by = flatPoints[j * 2 + 1];
+    pts.push([ax, ay]);
+    const len = Math.hypot(bx - ax, by - ay);
+    if (len > step) {
+      const steps = Math.floor(len / step);
+      for (let s = 1; s < steps; s++) {
+        const t = s / steps;
+        pts.push([ax + (bx - ax) * t, ay + (by - ay) * t]);
+      }
+    }
+  }
+  if (!closed) {
+    pts.push([flatPoints[n - 2], flatPoints[n - 1]]);
+  }
+  return pts;
+}
+
+/** Fraction `0..1` of `samplePts` (`[[x, y], ...]`) falling inside `flatPoly`. */
+export function fractionInsidePolygon(samplePts, flatPoly) {
+  if (!samplePts?.length) {
+    return 0;
+  }
+  let inside = 0;
+  for (const [x, y] of samplePts) {
+    if (pointInPolygon(x, y, flatPoly)) {
+      inside++;
+    }
+  }
+  return inside / samplePts.length;
+}
+
+/**
+ * Determine whether a lasso loop `flatPoly` captures annotation `a`.
+ * Returns `null`, `{ full: true }`, or `{ full: false, strokeIndices: Set<number> }` (for partial ink capture).
+ */
+export function lassoCaptureAnnotation(a, flatPoly, threshold = 0.55) {
+  if (!a || a.kind === "other" || !flatPoly || flatPoly.length < 6) {
+    return null;
+  }
+  switch (a.kind) {
+    case "ink": {
+      const strokes = a.ink ?? [];
+      if (!strokes.length) {
+        return null;
+      }
+      const captured = new Set();
+      for (let i = 0; i < strokes.length; i++) {
+        const pts = sampleSegmentPoints(strokes[i], false, 4);
+        if (fractionInsidePolygon(pts, flatPoly) >= threshold) {
+          captured.add(i);
+        }
+      }
+      if (captured.size === 0) {
+        return null;
+      }
+      if (captured.size === strokes.length) {
+        return { full: true };
+      }
+      return { full: false, strokeIndices: captured };
+    }
+    case "line": {
+      if (!a.line || a.line.length < 4) {
+        return null;
+      }
+      let pts;
+      if (a.curve?.length === 2) {
+        const [x1, y1, x2, y2] = a.line;
+        const [cx, cy] = a.curve;
+        pts = [];
+        for (let i = 0; i <= 16; i++) {
+          const t = i / 16;
+          const u = 1 - t;
+          pts.push([u * u * x1 + 2 * u * t * cx + t * t * x2, u * u * y1 + 2 * u * t * cy + t * t * y2]);
+        }
+      } else {
+        pts = sampleSegmentPoints(a.line, false, 4);
+      }
+      return fractionInsidePolygon(pts, flatPoly) >= threshold ? { full: true } : null;
+    }
+    case "square": {
+      if (!a.rect || a.rect.length < 4) {
+        return null;
+      }
+      const [x1, y1, x2, y2] = a.rect;
+      const pts = sampleSegmentPoints([x1, y1, x2, y1, x2, y2, x1, y2], true, 5);
+      if (a.fill) {
+        pts.push([(x1 + x2) / 2, (y1 + y2) / 2]);
+      }
+      return fractionInsidePolygon(pts, flatPoly) >= threshold ? { full: true } : null;
+    }
+    case "circle": {
+      if (!a.rect || a.rect.length < 4) {
+        return null;
+      }
+      const [x1, y1, x2, y2] = a.rect;
+      const cx = (x1 + x2) / 2;
+      const cy = (y1 + y2) / 2;
+      const rx = (x2 - x1) / 2;
+      const ry = (y2 - y1) / 2;
+      const pts = [];
+      for (let i = 0; i < 24; i++) {
+        const t = (i / 24) * Math.PI * 2;
+        pts.push([cx + rx * Math.cos(t), cy + ry * Math.sin(t)]);
+      }
+      if (a.fill) {
+        pts.push([cx, cy]);
+      }
+      return fractionInsidePolygon(pts, flatPoly) >= threshold ? { full: true } : null;
+    }
+    case "highlight":
+    case "underline":
+    case "strikeout":
+    case "squiggly": {
+      const quads = a.quads ?? [];
+      const pts = [];
+      for (let i = 0; i + 8 <= quads.length; i += 8) {
+        const tl = [quads[i], quads[i + 1]];
+        const tr = [quads[i + 2], quads[i + 3]];
+        const bl = [quads[i + 4], quads[i + 5]];
+        const br = [quads[i + 6], quads[i + 7]];
+        pts.push(
+          tl, tr, bl, br,
+          [(tl[0] + tr[0]) / 2, (tl[1] + tr[1]) / 2],
+          [(bl[0] + br[0]) / 2, (bl[1] + br[1]) / 2],
+          [(tl[0] + bl[0]) / 2, (tl[1] + bl[1]) / 2],
+          [(tr[0] + br[0]) / 2, (tr[1] + br[1]) / 2],
+          [(tl[0] + tr[0] + bl[0] + br[0]) / 4, (tl[1] + tr[1] + bl[1] + br[1]) / 4],
+        );
+      }
+      return fractionInsidePolygon(pts, flatPoly) >= threshold ? { full: true } : null;
+    }
+    case "freetext":
+    case "image":
+    case "note": {
+      if (!a.rect || a.rect.length < 4) {
+        return null;
+      }
+      const [x1, y1, x2, y2] = a.rect;
+      if (a.kind === "note" && pointInPolygon((x1 + x2) / 2, (y1 + y2) / 2, flatPoly)) {
+        return { full: true };
+      }
+      const pts = [];
+      for (const fx of [0, 0.5, 1]) {
+        for (const fy of [0, 0.5, 1]) {
+          pts.push([x1 + (x2 - x1) * fx, y1 + (y2 - y1) * fy]);
+        }
+      }
+      return fractionInsidePolygon(pts, flatPoly) >= threshold ? { full: true } : null;
+    }
+    default:
+      return null;
+  }
+}

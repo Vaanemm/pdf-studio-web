@@ -362,12 +362,22 @@ export const canMove = (a) => a.kind === "note" || resizeMode(a) !== "none";
 const pageLayers = new Map();
 /** Changes shown but not yet committed (dragging, resizing, erasing, typing): id -> patch. */
 const livePatches = new Map();
+const overlayRenderers = new Set();
 let hoveredId = null;
+
+export function registerPageOverlay(fn) {
+  overlayRenderers.add(fn);
+}
 
 export const pageView = (index) => pdfViewer()?.getPageView(index);
 /** The page in PDF units (one per point, so SVG stroke widths match the file), with its rotation. */
 export const baseViewport = (index) => pageView(index)?.viewport?.clone({ scale: 1 });
+export const drawLayer = (index) => pageLayers.get(index)?.draw;
 export const htmlLayer = (index) => pageLayers.get(index)?.ui;
+export const previewedThread = (id) => {
+  const a = model.find(id);
+  return a ? withPreview(a) : undefined;
+};
 /** 0-based index of the page taking up most of the view. */
 export const currentPage = () => (pdfViewer()?.currentPageNumber ?? 1) - 1;
 
@@ -510,6 +520,9 @@ export function redraw(index) {
     if (a.id === selected || a.id === hoveredId) {
       addHtml(...frameNodes(a, viewport, a.id === selected));
     }
+  }
+  for (const renderOverlay of overlayRenderers) {
+    renderOverlay(index, viewport, layers, addHtml);
   }
 }
 

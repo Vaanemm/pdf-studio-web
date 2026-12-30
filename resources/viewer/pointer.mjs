@@ -8,7 +8,8 @@ import { hasSelection, hideObjectBar, hideSelectionBar, markSelection, openThrea
 import { hexToRgb, hostCommand, isTextInput, nameOf, pdfViewer } from "./core.mjs";
 import { bbox, curveFromMidpoint, defaultArchControl, fitArcControl, fitBox, inQuads, lineToHighlightQuad, markStrokes, moveBy, outlinePoints, polylineDistance, quadraticExtremaPoints, roundPt, smoothInkStroke, snapMarkerLine, transformCurveForEndpoints } from "./geometry.mjs";
 import { askSignature, commitTextBox, editTextBox, insertPicture, newTextBox, pictureAt, signatureAt, storedSignature } from "./insert.mjs";
-import { baseViewport, canMove, hitTest, pageAt, pageNear, preview, setHovered, toPdfPoint, topmostAt } from "./layers.mjs";
+import { beginLassoResize, cancelLassoPreview, clearLassoLoop, clearLassoResizePreview, clearLassoSelection, commitLassoMove, commitLassoResize, finishLassoLoop, hasLassoClipboard, hasLassoSelection, hideLassoBar, hideLassoPastePrompt, isPointInLassoBox, lassoPage, pasteLassoAt, previewLassoMove, previewLassoResize, selectSingleForLasso, showLassoBar, showLassoPastePrompt, startLassoLoop, updateLassoLoop } from "./lasso.mjs";
+import { baseViewport, canMove, currentPage, hitTest, pageAt, pageNear, preview, setHovered, toPdfPoint, topmostAt } from "./layers.mjs";
 import { activePencilTool, isPalmLockEnabled, notifyPenSeen, previousWritingTool, setLastPencilTool } from "./pencil.mjs";
 import { cancelPinchSession } from "./pinch.mjs";
 import { cancelTextSelection, createSelectionSession, finishTextSelection, updateTextSelection } from "./selection.mjs";
@@ -270,8 +271,26 @@ function onPointerDown(event) {
   }
   hidePeek();
   const baseTool = activeTool();
+  // Lasso resize handles work with Apple Pencil, mouse, or finger.
+  const lassoHandleEl = target.closest?.(".pdf-lasso-handle");
+  if (lassoHandleEl && baseTool === "lasso" && hasLassoSelection() && canEdit()) {
+    const handle = lassoHandleEl.dataset.lassoHandle;
+    const resizeState = beginLassoResize(handle);
+    if (resizeState) {
+      hideLassoBar();
+      startGesture(event, { kind: "lasso-resize", handle, resizeState, page: lassoPage(), capture: true });
+      return;
+    }
+  }
   // Fingers keep touch strictly for scrolling, pinch-zoom, note taps, and placing Text Box / Image when selected.
   if (isTouch) {
+    if (baseTool === "lasso" && !hasLassoSelection() && hasLassoClipboard() && canEdit()) {
+      const point = pageAt(event.clientX, event.clientY);
+      if (point) {
+        startGesture(event, { kind: "touch-lasso-tap", page: point.page, origin: point, capture: false });
+      }
+      return;
+    }
     if (baseTool === "image" && canEdit()) {
       const point = pageAt(event.clientX, event.clientY);
       if (point) {
@@ -336,6 +355,19 @@ function onPointerDown(event) {
 }
 
 function startToolPress(event, tool, point, { isPen = false } = {}) {
+  if (tool === "lasso") {
+    hideLassoPastePrompt();
+    if (hasLassoSelection() && point.page === lassoPage() && isPointInLassoBox(point) && canEdit()) {
+      hideLassoBar();
+      startGesture(event, { kind: "lasso-move", page: point.page, origin: point, capture: true });
+      return;
+    }
+    const hadSelection = hasLassoSelection();
+    clearLassoSelection();
+    startLassoLoop(point.page, point.x, point.y);
+    startGesture(event, { kind: "lasso-draw", page: point.page, origin: point, hadSelection, isPen, capture: true });
+    return;
+  }
   if (tool === "note") {
     event.preventDefault();
     afterUse();
@@ -418,12 +450,33 @@ function onPointerMove(event) {
   if (event.pointerId !== undefined && event.pointerId !== gesture.pointerId) {
     return;
   }
-  const threshold = gesture.isPen && (gesture.tool === "ink" || gesture.tool === "shape" || gesture.kind === "marker") ? 1.5 : DRAG_PX;
+  const threshold = gesture.isPen && (gesture.tool === "ink" || gesture.tool === "shape" || gesture.kind === "marker")
+    ? 1.5
+    : gesture.isPen && gesture.kind === "lasso-draw"
+      ? 2
+      : DRAG_PX;
   if (!gesture.dragging && Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) < threshold) {
     return;
   }
   gesture.dragging = true;
-  if (gesture.kind === "touch-textbox") {
+  if (gesture.kind === "touch-textbox" || gesture.kind === "touch-lasso-tap") {
+    return;
+  }
+  if (gesture.kind === "lasso-draw") {
+    for (const sample of coalescedOf(event)) {
+      const p = toPdfPoint(gesture.page, sample.clientX, sample.clientY);
+      updateLassoLoop(p.x, p.y);
+    }
+    return;
+  }
+  if (gesture.kind === "lasso-move") {
+    const p = toPdfPoint(gesture.page, event.clientX, event.clientY);
+    previewLassoMove(gesture.origin, p);
+    return;
+  }
+  if (gesture.kind === "lasso-resize") {
+    const p = toPdfPoint(gesture.page, event.clientX, event.clientY);
+    previewLassoResize(gesture.resizeState, p, event.shiftKey);
     return;
   }
   if (gesture.kind === "marker") {
@@ -431,6 +484,13 @@ function onPointerMove(event) {
     const draft = markerDraft(gesture, point, event.shiftKey);
     model.setDraft(draft ? [draft] : []);
     return;
+  }
+  if (gesture.kind === "lasso-draw") {
+    clearLassoLoop();
+  }
+  if (gesture.kind === "lasso-move" || gesture.kind === "lasso-resize") {
+    cancelLassoPreview();
+    showLassoBar();
   }
   if (gesture.kind === "text-select") {
     updateTextSelection(gesture.selSession, event.clientX, event.clientY);
@@ -708,7 +768,36 @@ function onPointerUp(event) {
     }
   }
   const point = toPdfPoint(done.page, event.clientX, event.clientY);
-  if (done.kind === "move" || done.kind === "resize") {
+  if (done.kind === "lasso-draw") {
+    if (done.dragging) {
+      finishLassoLoop();
+    } else {
+      clearLassoLoop();
+      const hit = topmostAt(done.origin);
+      if (hit && hit.kind !== "other") {
+        selectSingleForLasso(hit.id);
+      } else if (!done.hadSelection && hasLassoClipboard() && canEdit()) {
+        showLassoPastePrompt(done.page, done.origin.x, done.origin.y, event.clientX, event.clientY);
+      }
+    }
+  } else if (done.kind === "lasso-move") {
+    if (done.dragging) {
+      commitLassoMove(done.origin, event.clientX, event.clientY);
+    } else {
+      showLassoBar();
+    }
+  } else if (done.kind === "lasso-resize") {
+    if (done.dragging) {
+      commitLassoResize(done.resizeState);
+    } else {
+      clearLassoResizePreview();
+      showLassoBar();
+    }
+  } else if (done.kind === "touch-lasso-tap") {
+    if (!done.dragging && !hasLassoSelection() && hasLassoClipboard() && canEdit()) {
+      showLassoPastePrompt(done.page, done.origin.x, done.origin.y, event.clientX, event.clientY);
+    }
+  } else if (done.kind === "move" || done.kind === "resize") {
     preview(done.id, null);
     if (done.dragging) {
       const label = done.kind === "move" ? "Move" : done.handle === "curve" ? "Arch Arrow" : "Resize";
@@ -928,6 +1017,13 @@ function cancelGesture(event) {
     clearTimeout(gesture.holdTimer);
     gesture.holdTimer = 0;
   }
+  if (gesture.kind === "lasso-draw") {
+    clearLassoLoop();
+  }
+  if (gesture.kind === "lasso-move" || gesture.kind === "lasso-resize") {
+    cancelLassoPreview();
+    showLassoBar();
+  }
   if (gesture.kind === "text-select") {
     cancelTextSelection(gesture.selSession);
   }
@@ -1086,6 +1182,12 @@ function pageMenu(point) {
   const pageNumber = point ? point.page + 1 : (pdfViewer()?.currentPageNumber ?? 1);
   const disabled = Boolean(model.readOnlyReason());
   return [
+    ...(hasLassoClipboard()
+      ? [
+          { label: "Paste", action: () => pasteLassoAt(point?.page ?? currentPage(), point?.x, point?.y), disabled },
+          { separator: true },
+        ]
+      : []),
     ...(point
       ? [
           { label: "Add Sticky Note Here", action: () => startNote(point.page, point.x, point.y), disabled },

@@ -275,6 +275,25 @@ export const ICON = {
   squiggly: svgIcon(outline("M4.5 2.5v4.5a3.5 3.5 0 0 0 7 0V2.5M2 14l1.5-1.2 1.5 1.2 1.5-1.2 1.5 1.2 1.5-1.2 1.5 1.2 1.5-1.2 1.5 1.2")),
   copilot: svgIcon(outline("M7 1.8 8.4 5.6l3.8 1.4-3.8 1.4L7 12.2 5.6 8.4 1.8 7l3.8-1.4Z", 1.2) + outline("M12.5 10.2l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6Z", 1)),
   copy: svgIcon(outline("M5.5 5.5h8v8h-8Z") + outline("M10.5 5.5v-3h-8v8h3")),
+  lasso: svgIcon(
+    `<ellipse cx="8.3" cy="7.2" rx="5.5" ry="4.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2.4 1.9" stroke-linecap="round"/>` +
+    `<circle cx="4.3" cy="10.6" r="1.2" fill="none" stroke="currentColor" stroke-width="1.2"/>` +
+    outline("M3.4 11.5C2.4 12.4 2 13.3 2.3 14", 1.2)
+  ),
+  cut: svgIcon(
+    `<circle cx="4.5" cy="12" r="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/>` +
+    `<circle cx="11.5" cy="12" r="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/>` +
+    outline("M5.8 10.6 11.8 2.5M10.2 10.6 4.2 2.5", 1.3)
+  ),
+  duplicate: svgIcon(
+    outline("M5.5 5.5h8v8h-8Z") +
+    outline("M10.5 5.5v-3h-8v8h3") +
+    outline("M9.5 7.7v3.6M7.7 9.5h3.6", 1.2)
+  ),
+  paste: svgIcon(
+    outline("M4 3.5h8a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z") +
+    `<rect x="5.8" y="2" width="4.4" height="2.4" rx="0.8" fill="none" stroke="currentColor" stroke-width="1.2"/>`
+  ),
   bold: svgIcon(`<path d="M4.5 2.5h4a2.6 2.6 0 0 1 0 5.2h-4Zm0 5.2h4.8a2.9 2.9 0 0 1 0 5.8H4.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>`),
   italic: svgIcon(outline("M7 2.5h5M4 13.5h5M10 2.5l-4 11", 1.5)),
   sup: svgIcon(outline("M2 5l6 7M8 5l-6 7", 1.4) + outline("M10.5 3.8c0-.8.6-1.3 1.4-1.3s1.4.5 1.4 1.2c0 1.2-2.8 1.8-2.8 3.3h2.9", 1.1)),

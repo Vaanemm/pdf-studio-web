@@ -4,12 +4,13 @@
  * annotations are drawn by this viewer, and the host removes them from the copy pdf.js receives.
  */
 import { PDFViewerApplication, PDFViewerApplicationOptions } from "../pdf.js/web/viewer.mjs";
-import { deleteThread, hideSelectionBar, markSelection, setupBars, snapshotSelection } from "./commands.mjs";
+import { deleteThread, hasSelection, hideSelectionBar, markSelection, setupBars, snapshotSelection } from "./commands.mjs";
 import { closeCopilot, copilotOpen, onCopilotReply, pdfContext, setupCopilot } from "./copilot.mjs";
 import * as model from "./annotations.mjs";
 import { cardId, closeCard, flushCard, hidePeek, setupCard } from "./card.mjs";
 import { config, h, hostCommand, isTextInput, pdfApp, pdfViewer, pref, reportError, setPref, toHost } from "./core.mjs";
 import { askSignature, commitTextBox, pasteClipboardPicture, pasteImageBlob, pickClipboardPicture, pickPicture, storedSignature } from "./insert.mjs";
+import { clearLassoSelection, copyLassoSelection, copySingleAnnotation, cutLassoSelection, cutSingleAnnotation, deleteLassoSelection, duplicateLassoSelection, hasLassoClipboard, hasLassoSelection, pasteLassoClipboard, prefersSystemClipboardForPaste, setupLasso } from "./lasso.mjs";
 import { TEXT_LAYER_FONTS, attachAllLayers, attachLayers, clearLayers, installFonts, redrawAll, syncAllLayers } from "./layers.mjs";
 import { adjustMagnifierZoom, closeMagnifier, magnifierOpen, setupMagnifier, toggleMagnifier } from "./magnifier.mjs";
 import { setupPencilUi } from "./pencil.mjs";
@@ -138,6 +139,7 @@ function start() {
   toHost({ type: "active-tool", tool: activeTool() });
   setupCard();
   setupBars();
+  setupLasso();
   setupCopilot();
   setupTooltips();
   setupPointer();
@@ -149,6 +151,11 @@ function start() {
   window.addEventListener("ps:toggle-sidebar", togglePagesSidebar);
   window.addEventListener("paste", (event) => {
     if (isTextInput(event.target) || event.target?.closest?.(".pdf-dialog-backdrop")) {
+      return;
+    }
+    if (hasLassoClipboard() && !prefersSystemClipboardForPaste() && !model.readOnlyReason()) {
+      event.preventDefault();
+      pasteLassoClipboard();
       return;
     }
     const clipFiles = [];
@@ -181,6 +188,8 @@ function start() {
     pasteClipboardPicture().then((pasted) => {
       if (pasted) {
         window.dispatchEvent(new CustomEvent("ps:toast", { detail: { message: "Pasted image from clipboard" } }));
+      } else if (hasLassoClipboard() && !model.readOnlyReason()) {
+        pasteLassoClipboard();
       }
     });
   });
@@ -745,6 +754,7 @@ function swallow(event) {
 const TOOL_SHORTCUTS = {
   s: "select",
   h: "hand",
+  l: "lasso",
   m: "highlight",
   p: "ink",
   o: "shape",
@@ -858,6 +868,35 @@ function routeKey(event) {
   if (withModifier && key === "a" && document.activeElement?.closest?.("#viewsManager")) {
     swallow(event);
     selectAllThumbnails();
+    return;
+  }
+  if (withModifier && !event.shiftKey && !typing && !hasSelection() && key === "c") {
+    if (hasLassoSelection()) {
+      swallow(event);
+      copyLassoSelection();
+      return;
+    }
+    if (model.selectedId()) {
+      swallow(event);
+      copySingleAnnotation(model.selectedId());
+      return;
+    }
+  }
+  if (withModifier && !event.shiftKey && !typing && !hasSelection() && !model.readOnlyReason() && key === "x") {
+    if (hasLassoSelection()) {
+      swallow(event);
+      cutLassoSelection();
+      return;
+    }
+    if (model.selectedId()) {
+      swallow(event);
+      cutSingleAnnotation(model.selectedId());
+      return;
+    }
+  }
+  if (withModifier && !event.shiftKey && !typing && hasLassoSelection() && !model.readOnlyReason() && key === "d") {
+    swallow(event);
+    duplicateLassoSelection();
     return;
   }
   if (withModifier && !event.shiftKey && !event.target?.closest?.(".pdf-dialog-backdrop, .ps-palette-backdrop, .ps-newpdf-backdrop, .ps-web-modal-backdrop")) {
@@ -995,6 +1034,8 @@ function routeKey(event) {
       closeCard({ discard: true });
     } else if (hasThumbnailSelection()) {
       clearThumbnailSelection();
+    } else if (hasLassoSelection()) {
+      clearLassoSelection();
     } else if (activeTool() !== "select") {
       backToSelect();
     } else if (model.selectedId()) {
@@ -1006,7 +1047,10 @@ function routeKey(event) {
     return;
   }
   if ((event.key === "Delete" || event.key === "Backspace") && !withModifier) {
-    if (model.selectedId()) {
+    if (hasLassoSelection()) {
+      swallow(event);
+      deleteLassoSelection();
+    } else if (model.selectedId()) {
       swallow(event);
       deleteThread(model.selectedId());
     } else if (hasThumbnailSelection()) {

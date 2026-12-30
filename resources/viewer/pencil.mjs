@@ -7,6 +7,7 @@
 import * as model from "./annotations.mjs";
 import { ICON, PALETTES, h, hostCommand, iconNode, pref, setPref } from "./core.mjs";
 import { pasteImageBlob, pickPicture } from "./insert.mjs";
+import { hasLassoSelection, lassoSelectionStyle, onLassoChange, recolorLassoSelection, setLassoSelectionWidth } from "./lasso.mjs";
 import { activeTool, chooseTool, onToolChange, setToolStyle, toolStyle } from "./tools.mjs";
 
 const PENCIL_TOOLS = [
@@ -14,6 +15,7 @@ const PENCIL_TOOLS = [
   ["shape", "Shapes & Straight Lines", ICON.shape],
   ["highlight", "Highlighter", ICON.highlight],
   ["eraser", "Eraser", ICON.eraser],
+  ["lasso", "Lasso", ICON.lasso],
   ["select", "Select", ICON.select],
   ["freetext", "Text Box", ICON.freetext],
   ["image", "Add Image", ICON.image],
@@ -30,7 +32,7 @@ let barEl = null;
 let widthPopEl = null;
 let imagePopEl = null;
 let lastPencilTool = pref("pencilTool", "ink");
-if (!["ink", "shape", "highlight", "marker", "eraser"].includes(lastPencilTool)) {
+if (!["ink", "shape", "highlight", "marker", "eraser", "lasso"].includes(lastPencilTool)) {
   lastPencilTool = "ink";
 }
 let lastWritingTool = pref("pencilWritingTool", "ink");
@@ -54,7 +56,7 @@ export function setLastPencilTool(tool) {
     lastWritingTool = tool;
     setPref("pencilWritingTool", tool);
   }
-  if (["ink", "shape", "highlight", "marker", "eraser"].includes(tool) && lastPencilTool !== tool) {
+  if (["ink", "shape", "highlight", "marker", "eraser", "lasso"].includes(tool) && lastPencilTool !== tool) {
     lastPencilTool = tool;
     setPref("pencilTool", tool);
     refreshBar();
@@ -227,8 +229,9 @@ function toggleWidthPopover() {
   closeImagePopover();
   if (!barEl?._widthBtn) return;
 
+  const lassoActive = activeTool() === "lasso" && hasLassoSelection();
   const widthTarget = currentWidthTarget();
-  const currentWidth = Number(toolStyle(widthTarget)?.width) || 2;
+  const currentWidth = (lassoActive ? lassoSelectionStyle().width : null) ?? (Number(toolStyle(widthTarget)?.width) || 2);
   widthPopEl = h("div", { className: "pdf-pencil-width-pop", role: "dialog", "aria-label": "Pen thickness" });
 
   const readout = h("span", { className: "pdf-pencil-width-value" }, `${currentWidth} pt`);
@@ -261,6 +264,16 @@ function toggleWidthPopover() {
 
   const applyWidth = (value) => {
     const width = Math.max(0.5, Math.min(16, Number(value) || 2));
+    if (activeTool() === "lasso" && hasLassoSelection()) {
+      setLassoSelectionWidth(width);
+      slider.value = String(width);
+      readout.textContent = `${width} pt`;
+      for (const chip of chips) {
+        chip.classList.toggle("active", Math.abs(Number(chip.dataset.width) - width) < 0.05);
+      }
+      refreshBar();
+      return;
+    }
     const target = currentWidthTarget();
     setToolStyle(target, { width, opacity: 1 });
     if (activeTool() !== target) {
@@ -330,7 +343,7 @@ function mountBar() {
         if (name === "ink" || name === "shape") {
           ensureOpaquePen();
         }
-        if (name === "ink" || name === "shape" || name === "highlight" || name === "marker" || name === "eraser") {
+        if (name === "ink" || name === "shape" || name === "highlight" || name === "marker" || name === "eraser" || name === "lasso") {
           setLastPencilTool(name);
         }
         if (activeTool() !== name) {
@@ -359,6 +372,11 @@ function mountBar() {
       style: { backgroundColor: color },
       onmousedown: (event) => event.preventDefault(),
       onclick: () => {
+        if (activeTool() === "lasso" && hasLassoSelection()) {
+          recolorLassoSelection(color);
+          refreshBar();
+          return;
+        }
         const target = currentColorTarget();
         setToolStyle(target, { color, ...(target !== "highlight" && target !== "marker" && { opacity: 1 }) });
         if (activeTool() !== target) {
@@ -378,6 +396,11 @@ function mountBar() {
     value: toolStyle(currentColorTarget())?.color ?? "#000000",
   });
   const applyCustomColor = () => {
+    if (activeTool() === "lasso" && hasLassoSelection()) {
+      recolorLassoSelection(customInput.value);
+      refreshBar();
+      return;
+    }
     const target = currentColorTarget();
     setToolStyle(target, { color: customInput.value, ...(target !== "highlight" && target !== "marker" && { opacity: 1 }) });
     if (activeTool() !== target) {
@@ -583,16 +606,18 @@ function refreshBar() {
       btn.disabled = readOnly;
     }
   }
+  const lassoActive = active === "lasso" && hasLassoSelection();
+  const lassoStyle = lassoActive ? lassoSelectionStyle() : null;
   const target = currentColorTarget();
-  const activeColor = (toolStyle(target)?.color ?? "#000000").toUpperCase();
+  const activeColor = (lassoActive ? (lassoStyle.color ?? "#000000") : (toolStyle(target)?.color ?? "#000000")).toUpperCase();
   let matchedPreset = false;
   for (const sw of barEl._swatches) {
-    const match = sw.dataset.color === activeColor;
+    const match = !(lassoActive && lassoStyle.mixedColor) && sw.dataset.color === activeColor;
     if (match) matchedPreset = true;
     sw.classList.toggle("active", match);
     sw.disabled = readOnly;
   }
-  barEl._customSwatch.classList.toggle("active", !matchedPreset);
+  barEl._customSwatch.classList.toggle("active", !matchedPreset && !(lassoActive && lassoStyle.mixedColor));
   barEl._customSwatch.style.setProperty("--pdf-custom-swatch", activeColor);
   if (document.activeElement !== barEl._customInput) {
     barEl._customInput.value = activeColor.toLowerCase();
@@ -600,11 +625,11 @@ function refreshBar() {
   barEl._customInput.disabled = readOnly;
 
   const widthTarget = currentWidthTarget();
-  const inkWidth = Number(toolStyle(widthTarget)?.width) || 2;
+  const inkWidth = (lassoActive ? lassoStyle.width : null) ?? (Number(toolStyle(widthTarget)?.width) || 2);
   const dotPx = Math.min(18, Math.max(3, inkWidth * 1.6));
   barEl._widthDot.style.width = `${dotPx}px`;
   barEl._widthDot.style.height = `${dotPx}px`;
-  barEl._widthDot.style.backgroundColor = toolStyle(widthTarget)?.color ?? "#000000";
+  barEl._widthDot.style.backgroundColor = lassoActive ? (lassoStyle.color ?? "#000000") : (toolStyle(widthTarget)?.color ?? "#000000");
   barEl._widthBtn.disabled = readOnly;
 
   if (barEl._palmLockBtn) {
@@ -645,11 +670,12 @@ export function setupPencilUi() {
     if (tool === "ink" || tool === "shape" || tool === "highlight" || tool === "marker") {
       lastWritingTool = tool;
     }
-    if (["ink", "shape", "highlight", "marker", "eraser"].includes(tool)) {
+    if (["ink", "shape", "highlight", "marker", "eraser", "lasso"].includes(tool)) {
       lastPencilTool = tool;
     }
     refreshBar();
   });
+  onLassoChange(() => refreshBar());
   model.onChange(() => refreshBar());
   window.addEventListener("ps:sync-state", (event) => {
     syncState = { ...syncState, ...(event.detail || {}) };

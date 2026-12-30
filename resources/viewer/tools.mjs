@@ -27,7 +27,7 @@ export const MARK_WIDTHS = [0.5, 1, 2, 3];
 export const MARKER_HEIGHTS = [6, 8, 10, 12, 16, 22];
 export { MARK_STYLES };
 
-const STICKY_BY_DEFAULT = new Set(["ink", "shape", "eraser", "marker"]);
+const STICKY_BY_DEFAULT = new Set(["ink", "shape", "eraser", "marker", "lasso"]);
 const [YELLOW, RED] = [presetColor("Yellow", PALETTES.markup[0].color), presetColor("Red", "#FF453A")];
 const STYLE_DEFAULTS = {
   note: { color: YELLOW },

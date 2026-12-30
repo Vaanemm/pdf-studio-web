@@ -102,8 +102,8 @@ export function add(annotations, label) {
 /** Replies and state marks sit in a 24pt square at the root's top-left corner, as in Acrobat. */
 const cornerOf = (root) => ({ page: root.page, rect: [root.rect[0], root.rect[3] - 24, root.rect[0] + 24, root.rect[3]] });
 
-/** Apply `[id, change]` pairs as one undo step: a change patches a thread root (a new rect drags its replies along); `null` deletes the whole thread. */
-export function patchMany(changes, label) {
+/** Apply `[id, change]` pairs (and optional newly created annotations) as one undo step: a change patches a thread root (a new rect or page drags its replies along); `null` deletes the whole thread. */
+export function patchMany(changes, label, added = []) {
   const now = timestamp();
   const removed = new Set();
   const patched = new Map();
@@ -120,17 +120,20 @@ export function patchMany(changes, label) {
     }
     const next = { ...target, ...change, modified: now };
     patched.set(id, next);
-    if (change.rect) {
+    if (change.rect || change.page !== undefined) {
       childIds.forEach((childId) => moved.set(childId, cornerOf(next)));
     }
   }
-  if (removed.size === 0 && patched.size === 0) {
+  if (removed.size === 0 && patched.size === 0 && added.length === 0) {
     return;
   }
   if (removed.has(selection)) {
     selection = null;
   }
-  record(label, committed.filter((a) => !removed.has(a.id)).map((a) => patched.get(a.id) ?? (moved.has(a.id) ? { ...a, ...moved.get(a.id) } : a)));
+  record(label, [
+    ...committed.filter((a) => !removed.has(a.id)).map((a) => patched.get(a.id) ?? (moved.has(a.id) ? { ...a, ...moved.get(a.id) } : a)),
+    ...added,
+  ]);
 }
 
 export function patch(id, change, label) {
