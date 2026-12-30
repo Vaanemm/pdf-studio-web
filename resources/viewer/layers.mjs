@@ -140,8 +140,24 @@ function textStroke(kind, tl, tr, bl, br, color, chosen) {
   return svg("polyline", { points: points.join(" "), fill: "none", stroke: color, "stroke-width": width });
 }
 
+export function dashArrayOf(width = 1) {
+  const w = Number(width) || 1;
+  const d = Math.round(Math.max(3, w * 2.6) * 100) / 100;
+  const g = Math.round(Math.max(3, w * 2.4) * 100) / 100;
+  return `${d} ${g}`;
+}
+
 function strokeAttrs(a) {
-  return { stroke: hexColor(a, "#E53935"), "stroke-width": a.width ?? 1, fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round", opacity: a.opacity ?? 1, "data-id": a.id };
+  return {
+    stroke: hexColor(a, "#E53935"),
+    "stroke-width": a.width ?? 1,
+    fill: "none",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    ...(a.dashed && { "stroke-dasharray": dashArrayOf(a.width ?? 1) }),
+    opacity: a.opacity ?? 1,
+    "data-id": a.id,
+  };
 }
 
 function drawInk(a, viewport) {
@@ -166,15 +182,31 @@ function drawInk(a, viewport) {
 function drawLine(a, viewport) {
   const [from, to] = [toView(viewport, a.line[0], a.line[1]), toView(viewport, a.line[2], a.line[3])];
   const ctrl = a.curve?.length === 2 ? toView(viewport, a.curve[0], a.curve[1]) : null;
-  let d = ctrl ? `M${from.join(" ")} Q${ctrl.join(" ")} ${to.join(" ")}` : `M${from.join(" ")} L${to.join(" ")}`;
+  const shaftD = ctrl ? `M${from.join(" ")} Q${ctrl.join(" ")} ${to.join(" ")}` : `M${from.join(" ")} L${to.join(" ")}`;
   if (a.arrow) {
     const size = Math.max(6, (a.width ?? 1) * 4);
     const ref = ctrl && Math.hypot(to[0] - ctrl[0], to[1] - ctrl[1]) > 1e-3 ? ctrl : from;
     const angle = Math.atan2(to[1] - ref[1], to[0] - ref[0]);
     const barb = (turn) => [to[0] - size * Math.cos(angle + turn), to[1] - size * Math.sin(angle + turn)].join(" ");
-    d += ` M${barb(Math.PI / 6)} L${to.join(" ")} L${barb(-Math.PI / 6)}`;
+    const barbD = `M${barb(Math.PI / 6)} L${to.join(" ")} L${barb(-Math.PI / 6)}`;
+    if (a.dashed) {
+      const base = {
+        stroke: hexColor(a, "#E53935"),
+        "stroke-width": a.width ?? 1,
+        fill: "none",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+      };
+      const group = svg("g", { "data-id": a.id, opacity: a.opacity ?? 1 });
+      group.append(
+        svg("path", { d: shaftD, ...base, "stroke-dasharray": dashArrayOf(a.width ?? 1) }),
+        svg("path", { d: barbD, ...base }),
+      );
+      return group;
+    }
+    return svg("path", { d: `${shaftD} ${barbD}`, ...strokeAttrs(a) });
   }
-  return svg("path", { d, ...strokeAttrs(a) });
+  return svg("path", { d: shaftD, ...strokeAttrs(a) });
 }
 
 /** Rectangles and ovals, inset by half the stroke so the outline stays inside the rect. */

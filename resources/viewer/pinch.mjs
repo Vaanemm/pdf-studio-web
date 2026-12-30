@@ -98,8 +98,12 @@ function touchesInsideViewer(touches, container) {
   return true;
 }
 
-function findAnchorPage(viewerEl, clientX, clientY) {
+export function findAnchorPage(viewerEl, clientX, clientY) {
   const pages = viewerEl.querySelectorAll(".page");
+  const isHorizontal = Boolean(viewerEl.classList?.contains("scrollHorizontal"));
+  let bandClosest = null;
+  let bandClosestDist = Infinity;
+  let bandCenterDist = Infinity;
   let closest = null;
   let closestDist = Infinity;
   for (const page of pages) {
@@ -110,13 +114,23 @@ function findAnchorPage(viewerEl, clientX, clientY) {
     }
     const dx = Math.max(rect.left - clientX, 0, clientX - rect.right);
     const dy = Math.max(rect.top - clientY, 0, clientY - rect.bottom);
+    const inBand = isHorizontal ? dx === 0 : dy === 0;
+    if (inBand) {
+      const gap = isHorizontal ? dy : dx;
+      const centerDist = Math.abs((isHorizontal ? (rect.top + rect.bottom) / 2 - clientY : (rect.left + rect.right) / 2 - clientX));
+      if (gap < bandClosestDist || (gap === bandClosestDist && centerDist < bandCenterDist)) {
+        bandClosestDist = gap;
+        bandCenterDist = centerDist;
+        bandClosest = page;
+      }
+    }
     const dist = Math.hypot(dx, dy);
     if (dist < closestDist) {
       closestDist = dist;
       closest = page;
     }
   }
-  return closest;
+  return bandClosest ?? closest;
 }
 
 export function setupPinchZoom() {
@@ -172,6 +186,7 @@ export function setupPinchZoom() {
       viewerOffsetLeft: viewerEl.offsetLeft,
       viewerOffsetTop: viewerEl.offsetTop,
       startDist,
+      anchorPage: findAnchorPage(viewerEl, midClientX, midClientY),
       lastClientMidX: midClientX,
       lastClientMidY: midClientY,
       targetScale: startScale,
@@ -210,7 +225,9 @@ export function setupPinchZoom() {
     // Flush final visual transform before measuring the anchor page rect.
     applyTransform(s.tx, s.ty, s.ratio);
 
-    const anchorPage = findAnchorPage(viewerEl, s.lastClientMidX, s.lastClientMidY);
+    const anchorPage =
+      (s.anchorPage && s.anchorPage.isConnected ? s.anchorPage : null) ??
+      findAnchorPage(viewerEl, s.lastClientMidX, s.lastClientMidY);
     const anchor = anchorPage ? computeAnchorFraction(anchorPage.getBoundingClientRect(), s.lastClientMidX, s.lastClientMidY) : null;
 
     clearTransform();
@@ -225,14 +242,26 @@ export function setupPinchZoom() {
     if (!viewer?.pdfDocument) {
       return;
     }
+    const anchorPageNum = Number(anchorPage?.dataset?.pageNumber) || 0;
+    if (anchorPageNum > 0) {
+      viewer._location = null;
+      viewer._currentPageNumber = anchorPageNum;
+    }
     viewer.currentScale = s.targetScale;
 
-    if (anchorPage && anchor && anchorPage.isConnected) {
-      const rectAfter = anchorPage.getBoundingClientRect();
+    const postAnchorPage =
+      anchorPage && anchorPage.isConnected
+        ? anchorPage
+        : anchorPageNum > 0
+          ? viewerEl.querySelector(`.page[data-page-number="${anchorPageNum}"]`)
+          : null;
+    if (postAnchorPage && anchor) {
+      const rectAfter = postAnchorPage.getBoundingClientRect();
       const delta = computeCommitScrollDelta(rectAfter, anchor, s.lastClientMidX, s.lastClientMidY);
       container.scrollLeft += delta.dx;
       container.scrollTop += delta.dy;
     }
+    viewer.update?.();
   };
 
   const onTouchStart = (event) => {

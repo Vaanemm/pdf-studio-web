@@ -12,6 +12,7 @@ import { closeMenu, openPopover } from "./ui.mjs";
 
 const COLORABLE_KINDS = new Set(["ink", "line", "square", "circle", "highlight", "underline", "strikeout", "squiggly", "freetext", "note"]);
 const WIDTH_KINDS = new Set(["ink", "line", "square", "circle", "underline", "strikeout", "squiggly"]);
+const DASH_KINDS = new Set(["ink", "line", "square", "circle"]);
 const LASSO_COLORS = [{ name: "Black", color: "#000000" }, ...PALETTES.markup];
 const LASSO_WIDTHS = [1, 2, 3, 5, 8, 12];
 
@@ -429,6 +430,11 @@ function materializeAndCommit(transformFn, styleFn, label, { targetPage = lassoS
       const splitBase = model.create({ ...clean, page: targetPage, ink: selected, rect: bbox(selected.flat()) });
       const patch = applyPatchToObject(splitBase, transformFn, styleFn);
       const splitAnn = { ...splitBase, ...patch };
+      for (const [key, value] of Object.entries(splitAnn)) {
+        if (value === undefined) {
+          delete splitAnn[key];
+        }
+      }
       added.push(splitAnn);
       nextFullIds.add(splitAnn.id);
     }
@@ -644,14 +650,16 @@ export function cancelLassoPreview() {
 // --- Color & thickness -------------------------------------------------------------------
 
 export function lassoSelectionStyle() {
-  const empty = { color: null, mixedColor: false, hasColorable: false, width: null, hasWidth: false };
+  const empty = { color: null, mixedColor: false, hasColorable: false, width: null, hasWidth: false, dashed: false, mixedDashed: false, hasDashable: false };
   if (!lassoSel) {
     return empty;
   }
   const colors = new Set();
   const widths = new Set();
+  const dashedValues = new Set();
   let hasColorable = false;
   let hasWidth = false;
+  let hasDashable = false;
   for (const id of allSelectedIds()) {
     const a = model.find(id);
     if (!a) {
@@ -670,6 +678,10 @@ export function lassoSelectionStyle() {
         widths.add(a.width);
       }
     }
+    if (DASH_KINDS.has(a.kind)) {
+      hasDashable = true;
+      dashedValues.add(Boolean(a.dashed));
+    }
   }
   return {
     color: colors.size === 1 ? [...colors][0] : null,
@@ -677,6 +689,9 @@ export function lassoSelectionStyle() {
     hasColorable,
     width: widths.size === 1 ? [...widths][0] : widths.size > 1 ? [...widths][0] : null,
     hasWidth,
+    dashed: dashedValues.size === 1 ? [...dashedValues][0] : false,
+    mixedDashed: dashedValues.size > 1,
+    hasDashable,
   };
 }
 
@@ -701,6 +716,18 @@ export function setLassoSelectionWidth(width) {
     null,
     (a) => (WIDTH_KINDS.has(a.kind) ? { width: nextWidth } : {}),
     "Change Thickness",
+  );
+}
+
+export function setLassoSelectionDashed(dashed) {
+  const next = Boolean(dashed);
+  if (!lassoSel || model.readOnlyReason()) {
+    return false;
+  }
+  return materializeAndCommit(
+    null,
+    (a) => (DASH_KINDS.has(a.kind) ? { dashed: next ? true : undefined } : {}),
+    next ? "Dashed Stroke" : "Solid Stroke",
   );
 }
 
@@ -1044,6 +1071,40 @@ function openLassoStylePopover(anchorBtn) {
       );
     }
     holder.append(widthRow);
+  }
+
+  if (style.hasDashable) {
+    const isDashedNow = !style.mixedDashed && Boolean(style.dashed);
+    const makeDashBtn = (dashed, label, dashAttr) =>
+      h(
+        "button",
+        {
+          type: "button",
+          className: `pdf-pencil-dash-btn${(dashed ? isDashedNow : !style.mixedDashed && !isDashedNow) ? " active" : ""}`,
+          title: label,
+          "aria-label": label,
+          "aria-pressed": String(dashed ? isDashedNow : !style.mixedDashed && !isDashedNow),
+          onmousedown: (event) => event.preventDefault(),
+          onclick: () => {
+            setLassoSelectionDashed(dashed);
+            closeMenu();
+          },
+        },
+        iconNode(
+          "span",
+          `<svg viewBox="0 0 28 10" width="24" height="10" aria-hidden="true"><line x1="2" y1="5" x2="26" y2="5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"${dashAttr}/></svg>`,
+          { className: "pdf-pencil-dash-icon", "aria-hidden": "true" },
+        ),
+        h("span", {}, label),
+      );
+    holder.append(
+      h(
+        "div",
+        { className: "pdf-pencil-dash-row", role: "group", "aria-label": "Stroke style" },
+        makeDashBtn(false, "Solid", ""),
+        makeDashBtn(true, "Dashed", ' stroke-dasharray="5 4"'),
+      ),
+    );
   }
 
   const r = anchorBtn.getBoundingClientRect();

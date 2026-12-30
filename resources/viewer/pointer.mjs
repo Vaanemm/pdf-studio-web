@@ -837,6 +837,7 @@ function shapeModelFields(page, recognized) {
     color: style.color,
     width: style.width,
     opacity: style.opacity ?? 1,
+    ...(style.dashed && { dashed: true }),
     kind: recognized.kind,
     subtype: SUBTYPE_OF_SHAPE[recognized.kind] ?? "Ink",
     ...shapeData,
@@ -1128,7 +1129,7 @@ function commitDrawing(g, point, constrain, alt = false) {
     }
     if (lastShapeLine && Date.now() - lastShapeLine.at < 8000 && !g.snappedLine) {
       const prev = model.find(lastShapeLine.id);
-      if (prev && prev.kind === "line" && !prev.arrow && prev.page === g.page) {
+      if (prev && prev.kind === "line" && !prev.arrow && prev.page === g.page && Boolean(prev.dashed) === Boolean(fieldsFor("shape").dashed)) {
         appendInkPoint(g.points, point.x, point.y, { smooth: false });
         const upgraded = matchArrowheadForLine(g.points, prev.line);
         if (upgraded) {
@@ -1187,7 +1188,7 @@ function commitDrawing(g, point, constrain, alt = false) {
   }
   const { id: _draftId, ...fields } = draft;
   const recent = inkRun && draft.kind === "ink" && Date.now() - inkRun.at < STROKE_JOIN_MS ? model.find(inkRun.id) : undefined;
-  const style = (b) => JSON.stringify([b.page, b.color, b.width, b.opacity]);
+  const style = (b) => JSON.stringify([b.page, b.color, b.width, b.opacity, Boolean(b.dashed)]);
   if (recent && style(recent) === style(draft)) {
     const ink = [...recent.ink, ...draft.ink];
     model.patch(recent.id, { ink, rect: bbox(ink.flat()) }, "Draw");

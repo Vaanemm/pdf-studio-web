@@ -759,6 +759,53 @@ body.pdf-studio-minimal .pdf-pencil-bar {
   opacity: 0.78;
 }
 
+.pdf-pencil-width-btn {
+  position: relative;
+}
+
+.pdf-pencil-width-btn.is-dashed::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  border: 1.5px dashed light-dark(rgba(0, 0, 0, 0.52), rgba(255, 255, 255, 0.62));
+  pointer-events: none;
+}
+
+.pdf-pencil-dash-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.12));
+}
+
+.pdf-pencil-dash-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.14));
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: 500 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  cursor: pointer;
+}
+
+.pdf-pencil-dash-btn.active {
+  border-color: light-dark(#0066ff, #0a84ff);
+  background: light-dark(rgba(0, 102, 255, 0.12), rgba(10, 132, 255, 0.24));
+  color: light-dark(#0055cc, #64b0ff);
+}
+
+.pdf-pencil-dash-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
 .pdf-pencil-image-pop {
   position: fixed;
   z-index: 960;

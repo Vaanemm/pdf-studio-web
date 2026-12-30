@@ -38,12 +38,12 @@ const STYLE_DEFAULTS = {
   underline: { color: RED, width: 1, opacity: 0.7 },
   strikeout: { color: RED, width: 1, opacity: 0.7 },
   squiggly: { color: RED, width: 1, opacity: 0.7 },
-  ink: { color: RED, width: 2, opacity: 1 },
-  shape: { color: RED, width: 2, opacity: 1 },
-  line: { color: RED, width: 2 },
-  arrow: { color: RED, width: 2, style: "straight" },
-  square: { color: RED, width: 2 },
-  circle: { color: RED, width: 2 },
+  ink: { color: RED, width: 2, opacity: 1, dashed: false },
+  shape: { color: RED, width: 2, opacity: 1, dashed: false },
+  line: { color: RED, width: 2, dashed: false },
+  arrow: { color: RED, width: 2, style: "straight", dashed: false },
+  square: { color: RED, width: 2, dashed: false },
+  circle: { color: RED, width: 2, dashed: false },
   signature: { color: "#000000", width: 2 },
   check: { color: "#000000", width: 2, style: "swoosh" },
   cross: { color: "#000000", width: 2, style: "swoosh" },
@@ -327,7 +327,7 @@ const SIGN_MARKS = { check: ["ink", "Checkmark"], cross: ["ink", "Cross"], dot: 
 
 /** The model fields of an annotation made with `name`, in its current style (a mark's `style` shapes it when placed, see pointer.mjs). */
 export function fieldsFor(name) {
-  const { color, width, opacity, font, fill, style, align, vertical } = currentStyles[name];
+  const { color, width, opacity, font, fill, style, align, vertical, dashed } = currentStyles[name];
   const [kind, subject] = SIGN_MARKS[name] ?? [name === "arrow" ? "line" : name === "shape" ? "ink" : name === "marker" ? "highlight" : name];
   return {
     kind,
@@ -335,6 +335,7 @@ export function fieldsFor(name) {
     color: hexToRgb(color),
     ...(width !== undefined && { width }),
     ...(opacity !== undefined && { opacity }),
+    ...(dashed && { dashed: true }),
     ...(font && { font: { ...font } }),
     ...(align && { align }),
     ...(vertical && { vertical }),

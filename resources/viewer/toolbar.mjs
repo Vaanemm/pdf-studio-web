@@ -313,6 +313,7 @@ function collapseToFit(collapsible) {
 // The same controls edit a tool's defaults (`{ tool }`) and an existing annotation (`{ id }`).
 
 const HAS_WIDTH = new Set(["ink", "shape", "line", "arrow", "square", "circle", "signature", "check", "cross", "underline", "strikeout", "squiggly", "marker"]);
+const HAS_DASH = new Set(["ink", "shape", "line", "arrow", "square", "circle"]);
 const HAS_OPACITY = new Set(["ink", "shape", "highlight", "marker", "underline", "strikeout", "squiggly", "image", "square", "circle", "line", "arrow", "freetext"]);
 const HAS_FILL = new Set(["square", "circle"]);
 const STYLE_NAMES = { swoosh: "Hand-drawn", classic: "Classic", boxed: "In a box", solid: "Solid", ring: "Ring", straight: "Straight", arched: "Arched" };
@@ -359,7 +360,13 @@ function styleSource(target) {
       // Only tools have a mark style: it shapes a check, cross or dot when it is placed.
       markStyle: style.style,
       // Tool styles store colors as hex, annotations as RGB fractions.
-      set: (change) => setToolStyle(target.tool, Object.fromEntries(Object.entries(change).map(([key, value]) => [key, key === "color" ? rgbToHex(value) : value]))),
+      set: (change) =>
+        setToolStyle(
+          target.tool,
+          Object.fromEntries(
+            Object.entries(change).map(([key, value]) => [key, key === "color" ? rgbToHex(value) : key === "dashed" ? Boolean(value) : value]),
+          ),
+        ),
     };
   }
   const annotation = model.find(target.id);
@@ -368,6 +375,7 @@ function styleSource(target) {
     name,
     color: rgbToHex(annotation.color) ?? "#000000",
     width: annotation.width,
+    dashed: Boolean(annotation.dashed),
     opacity: annotation.opacity ?? 1,
     font: annotation.font,
     align: annotation.align,
@@ -445,6 +453,7 @@ function styleSections(source, apply, view) {
       ),
     MARK_STYLES[name] && markStyleSection(name, source, apply),
     HAS_WIDTH.has(name) && widthSection(source, apply),
+    HAS_DASH.has(name) && dashSection(source, apply),
     HAS_OPACITY.has(name) && opacitySection(source, apply),
     name === "freetext" && fontSection(source.font, apply, view),
     name === "freetext" && textLayoutSection(source, apply),
@@ -482,6 +491,23 @@ function widthSection({ name, width }, apply) {
     return h("button", { type: "button", className: `pdf-chip${width === w ? " selected" : ""}`, title: `${w} pt`, "aria-label": `${w} pt`, "aria-pressed": String(width === w), onclick: () => apply({ width: w }) }, sample);
   };
   return propSection("Thickness", ...(textMark ? MARK_WIDTHS : STROKE_WIDTHS).map(chip));
+}
+
+function dashSection({ dashed }, apply) {
+  const chip = (isDashed, label, dashAttr) =>
+    iconNode(
+      "button",
+      `<svg viewBox="0 0 22 10" width="20" height="10" aria-hidden="true"><line x1="2" y1="5" x2="20" y2="5" stroke="currentColor" stroke-width="2" stroke-linecap="round"${dashAttr}/></svg>`,
+      {
+        type: "button",
+        className: `pdf-chip pdf-mark-style${Boolean(dashed) === isDashed ? " selected" : ""}`,
+        title: label,
+        "aria-label": label,
+        "aria-pressed": String(Boolean(dashed) === isDashed),
+        onclick: () => apply({ dashed: isDashed ? true : undefined }),
+      },
+    );
+  return propSection("Stroke", chip(false, "Solid", ""), chip(true, "Dashed", ' stroke-dasharray="4 3.5"'));
 }
 
 /** A check, cross or dot drawn as an icon from the same strokes the tool places (SVG y runs down). */

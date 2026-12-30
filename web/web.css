@@ -512,3 +512,26 @@
 #viewerContainer.pdf-palm-lock {
   touch-action: none !important;
 }
+
+/* Prevent stray mid-screen software horizontal scrollbar on iPadOS WebKit during pinch-zoom / overscroll */
+html,
+body,
+#outerContainer {
+  overflow: hidden;
+}
+
+body {
+  scrollbar-color: auto;
+}
+
+#viewerContainer,
+.pdf-pencil-bar {
+  scrollbar-width: none;
+}
+
+#viewerContainer::-webkit-scrollbar,
+.pdf-pencil-bar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}

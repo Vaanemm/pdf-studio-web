@@ -7,7 +7,7 @@
 import * as model from "./annotations.mjs";
 import { ICON, PALETTES, h, hostCommand, iconNode, pref, setPref } from "./core.mjs";
 import { pasteImageBlob, pickPicture } from "./insert.mjs";
-import { hasLassoSelection, lassoSelectionStyle, onLassoChange, recolorLassoSelection, selectSingleForLasso, setLassoSelectionWidth } from "./lasso.mjs";
+import { hasLassoSelection, lassoSelectionStyle, onLassoChange, recolorLassoSelection, selectSingleForLasso, setLassoSelectionDashed, setLassoSelectionWidth } from "./lasso.mjs";
 import { ERASER_SIZES, activeTool, chooseTool, eraserSize, onToolChange, setEraserSize, setToolStyle, toolStyle } from "./tools.mjs";
 
 const PENCIL_TOOLS = [
@@ -383,6 +383,68 @@ function toggleWidthPopover() {
     h("div", { className: "pdf-pencil-width-row" }, slider, readout),
   );
 
+  const initialLassoStyle = lassoActive ? lassoSelectionStyle() : null;
+  const supportsDash = lassoActive ? initialLassoStyle.hasDashable : (widthTarget === "ink" || widthTarget === "shape");
+  if (supportsDash) {
+    const isDashedInit = lassoActive
+      ? (!initialLassoStyle.mixedDashed && Boolean(initialLassoStyle.dashed))
+      : Boolean(toolStyle(widthTarget)?.dashed);
+    const isSolidInit = lassoActive ? (!initialLassoStyle.mixedDashed && !initialLassoStyle.dashed) : !isDashedInit;
+    const solidBtn = h(
+      "button",
+      {
+        type: "button",
+        className: `pdf-pencil-dash-btn${isSolidInit ? " active" : ""}`,
+        title: "Solid line",
+        "aria-label": "Solid line",
+        "aria-pressed": String(isSolidInit),
+        onclick: () => applyDashed(false),
+      },
+      iconNode(
+        "span",
+        `<svg viewBox="0 0 28 10" width="24" height="10" aria-hidden="true"><line x1="2" y1="5" x2="26" y2="5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>`,
+        { className: "pdf-pencil-dash-icon", "aria-hidden": "true" },
+      ),
+      h("span", {}, "Solid"),
+    );
+    const dashedBtn = h(
+      "button",
+      {
+        type: "button",
+        className: `pdf-pencil-dash-btn${isDashedInit ? " active" : ""}`,
+        title: "Dashed line",
+        "aria-label": "Dashed line",
+        "aria-pressed": String(isDashedInit),
+        onclick: () => applyDashed(true),
+      },
+      iconNode(
+        "span",
+        `<svg viewBox="0 0 28 10" width="24" height="10" aria-hidden="true"><line x1="2" y1="5" x2="26" y2="5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="5 4"/></svg>`,
+        { className: "pdf-pencil-dash-icon", "aria-hidden": "true" },
+      ),
+      h("span", {}, "Dashed"),
+    );
+    const applyDashed = (dashed) => {
+      solidBtn.classList.toggle("active", !dashed);
+      solidBtn.setAttribute("aria-pressed", String(!dashed));
+      dashedBtn.classList.toggle("active", dashed);
+      dashedBtn.setAttribute("aria-pressed", String(dashed));
+      if (activeTool() === "lasso" && hasLassoSelection()) {
+        setLassoSelectionDashed(dashed);
+        refreshBar();
+        return;
+      }
+      const target = currentWidthTarget();
+      setToolStyle(target, { dashed, opacity: 1 });
+      if (activeTool() !== target) {
+        setLastPencilTool(target);
+        chooseTool(target);
+      }
+      refreshBar();
+    };
+    widthPopEl.append(h("div", { className: "pdf-pencil-dash-row", role: "group", "aria-label": "Stroke style" }, solidBtn, dashedBtn));
+  }
+
   const btnRect = barEl._widthBtn.getBoundingClientRect();
   const barRect = barEl.getBoundingClientRect();
   document.body.append(widthPopEl);
@@ -737,13 +799,18 @@ function refreshBar() {
     barEl._widthDot.style.width = `${ringPx}px`;
     barEl._widthDot.style.height = `${ringPx}px`;
     barEl._widthDot.style.backgroundColor = "";
+    barEl._widthBtn.classList.remove("is-dashed");
     barEl._widthBtn.title = `Eraser size (${eSize} px)`;
     barEl._widthBtn.setAttribute("aria-label", "Eraser size");
   } else {
     barEl._widthDot.classList.remove("is-eraser");
-    barEl._widthBtn.title = "Pen thickness";
-    barEl._widthBtn.setAttribute("aria-label", "Pen thickness");
     const widthTarget = currentWidthTarget();
+    const isDashed = lassoActive
+      ? (!lassoStyle.mixedDashed && Boolean(lassoStyle.dashed))
+      : ((widthTarget === "ink" || widthTarget === "shape") && Boolean(toolStyle(widthTarget)?.dashed));
+    barEl._widthBtn.classList.toggle("is-dashed", isDashed);
+    barEl._widthBtn.title = isDashed ? "Pen thickness (dashed)" : "Pen thickness";
+    barEl._widthBtn.setAttribute("aria-label", isDashed ? "Pen thickness (dashed)" : "Pen thickness");
     const inkWidth = (lassoActive ? lassoStyle.width : null) ?? (Number(toolStyle(widthTarget)?.width) || 2);
     const dotPx = Math.min(18, Math.max(3, inkWidth * 1.6));
     barEl._widthDot.style.width = `${dotPx}px`;
