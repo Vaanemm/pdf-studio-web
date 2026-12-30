@@ -227,22 +227,56 @@ export function setupPointer() {
     },
     { capture: true, passive: true },
   );
+  const canLockScrollForPen = Boolean(
+    globalThis.__PDF_STUDIO_WEB__ || window.matchMedia?.("(pointer: coarse)")?.matches || navigator.maxTouchPoints > 1,
+  );
+  const lockScrollForPen = () => {
+    if (!canLockScrollForPen || container.classList.contains("pdf-pen-active")) {
+      return;
+    }
+    const { scrollLeft, scrollTop } = container;
+    container.classList.add("pdf-pen-active");
+    if (container.scrollLeft !== scrollLeft) {
+      container.scrollLeft = scrollLeft;
+    }
+    if (container.scrollTop !== scrollTop) {
+      container.scrollTop = scrollTop;
+    }
+  };
+  const unlockScrollForPen = () => {
+    if (!container.classList.contains("pdf-pen-active")) {
+      return;
+    }
+    const { scrollLeft, scrollTop } = container;
+    container.classList.remove("pdf-pen-active");
+    if (container.scrollLeft !== scrollLeft) {
+      container.scrollLeft = scrollLeft;
+    }
+    if (container.scrollTop !== scrollTop) {
+      container.scrollTop = scrollTop;
+    }
+  };
+
   for (const type of ["pointerleave", "pointercancel", "pointerup"]) {
     document.addEventListener(
       type,
       (event) => {
         if (event.pointerType === "pen") {
+          unlockScrollForPen();
           clearHover();
         }
       },
       { capture: true, passive: true },
     );
   }
+  window.addEventListener("blur", unlockScrollForPen);
 
   // On iPadOS Safari, prevent Apple Pencil from scrolling, suppress 1-finger palm scrolling
   // while the Pencil is actively hovering or Palm Lock is ON, and never mutate scrollTop/scrollLeft.
   const hasStylusTouch = (event) =>
     [...(event.changedTouches ?? []), ...(event.touches ?? [])].some((t) => t.touchType === "stylus");
+  const hasActiveStylusTouch = (event) =>
+    [...(event.touches ?? [])].some((t) => t.touchType === "stylus");
 
   container.addEventListener(
     "touchstart",
@@ -260,6 +294,7 @@ export function setupPointer() {
       if (hasStylusTouch(event)) {
         cancelTouchHold();
         cancelPinchSession();
+        lockScrollForPen();
         event.preventDefault();
       }
     },
@@ -273,6 +308,7 @@ export function setupPointer() {
         return;
       }
       if (hasStylusTouch(event)) {
+        lockScrollForPen();
         event.preventDefault();
         return;
       }
@@ -282,6 +318,17 @@ export function setupPointer() {
     },
     { passive: false, capture: true },
   );
+  for (const type of ["touchend", "touchcancel"]) {
+    container.addEventListener(
+      type,
+      (event) => {
+        if (!hasActiveStylusTouch(event)) {
+          unlockScrollForPen();
+        }
+      },
+      { passive: true, capture: true },
+    );
+  }
   document.addEventListener(
     "focusout",
     (event) => {
@@ -328,6 +375,9 @@ export function setupPointer() {
       }
     } else {
       cancelTouchHold();
+      if (event.pointerType === "pen" && !event.target?.closest?.(UI_EXCLUDED)) {
+        lockScrollForPen();
+      }
     }
     // A press inside the text box being edited just moves its caret; anywhere else commits the box first.
     let justCommittedTextBox = performance.now() - lastTextBoxBlurAt < 250;

@@ -513,6 +513,11 @@
   touch-action: none !important;
 }
 
+#viewerContainer.pdf-pen-active {
+  overflow: hidden !important;
+  touch-action: none !important;
+}
+
 /* Prevent stray mid-screen software horizontal scrollbar on iPadOS WebKit during pinch-zoom / overscroll */
 html,
 body,
