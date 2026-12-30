@@ -391,6 +391,7 @@ class BrowserPdfDoc {
     this.redoStack = [];
     this.dirty = false;
     this.revision = 0;
+    this.structureVersion = 0;
   }
 
   get baseBytes() {
@@ -449,7 +450,17 @@ class BrowserPdfDoc {
     const formData = snapshot?.formData ?? this.state.formData;
     const source = formData ? new Uint8Array(formData) : this.state.baseBytes;
     const merged = await mergeAnnotations(source, annotations);
-    const nextBaseBytes = await transformFn(merged);
+    let nextBaseBytes;
+    try {
+      nextBaseBytes = await transformFn(merged);
+    } catch (err) {
+      if (!formData && this.state.viewBytes && /out of range/i.test(String(err?.message || err))) {
+        const recovered = await mergeAnnotations(this.state.viewBytes, annotations);
+        nextBaseBytes = await transformFn(recovered);
+      } else {
+        throw err;
+      }
+    }
     if (!nextBaseBytes) {
       return null;
     }
@@ -478,6 +489,7 @@ class BrowserPdfDoc {
     this.bakedImageIds = collectBakedImageIds(parsed.annotations);
     this.baseAnnotations = cloneAnnotations(this.state.annotations);
     this.revision += 1;
+    this.structureVersion += 1;
     this.dirty = true;
     emitSyncState();
     return { needsFullReload: true };
@@ -489,6 +501,11 @@ class BrowserPdfDoc {
     const prev = this.state;
     this.redoStack.push({ label: entry.label, state: prev });
     this.state = entry.state;
+    const needsFullReload = (prev.formData ?? null) !== (this.state.formData ?? null) || prev.viewBytes !== this.state.viewBytes;
+    if (needsFullReload) {
+      this.structureVersion += 1;
+      this.pdfBytesDirty = true;
+    }
     this.revision += 1;
     this.dirty = true;
     if (this.source === "gdrive") {
@@ -498,7 +515,7 @@ class BrowserPdfDoc {
     return {
       label: entry.label,
       annotations: cloneAnnotations(this.state.annotations),
-      needsFullReload: (prev.formData ?? null) !== (this.state.formData ?? null) || prev.viewBytes !== this.state.viewBytes,
+      needsFullReload,
     };
   }
 
@@ -508,6 +525,11 @@ class BrowserPdfDoc {
     const prev = this.state;
     this.undoStack.push({ label: entry.label, state: prev });
     this.state = entry.state;
+    const needsFullReload = (prev.formData ?? null) !== (this.state.formData ?? null) || prev.viewBytes !== this.state.viewBytes;
+    if (needsFullReload) {
+      this.structureVersion += 1;
+      this.pdfBytesDirty = true;
+    }
     this.revision += 1;
     this.dirty = true;
     if (this.source === "gdrive") {
@@ -517,20 +539,27 @@ class BrowserPdfDoc {
     return {
       label: entry.label,
       annotations: cloneAnnotations(this.state.annotations),
-      needsFullReload: (prev.formData ?? null) !== (this.state.formData ?? null) || prev.viewBytes !== this.state.viewBytes,
+      needsFullReload,
     };
   }
 
   async bakeBytes(snapshot) {
     const { mergeAnnotations, parsePdf } = await getPdfEngine();
     const rev = this.revision;
+    const startStructure = this.structureVersion;
     const annotations = snapshot?.annotations ?? this.state.annotations;
     const formData = snapshot?.formData ?? this.state.formData;
     const source = formData ? new Uint8Array(formData) : this.state.baseBytes;
     const outBytes = await mergeAnnotations(source, annotations);
+    if (this.structureVersion !== startStructure) {
+      return null;
+    }
     const keepAnnotations = this.revision === rev ? cloneAnnotations(annotations) : this.state.annotations;
     if (formData) {
       const parsed = await parsePdf(outBytes);
+      if (this.structureVersion !== startStructure) {
+        return null;
+      }
       this.readOnly = parsed.readOnly;
       this.pageCount = parsed.pageCount ?? this.pageCount;
       this.state = {
@@ -1682,8 +1711,13 @@ async function runBakeDoc(doc, { interactive = true, silent = false, snapshot = 
     }
 
     const targetRev = doc.revision;
+    const startStructure = doc.structureVersion;
     const annotationsToBake = cloneAnnotations(doc.state.annotations);
     const outBytes = await doc.bakeBytes({ annotations: annotationsToBake, formData: snap?.formData ?? doc.state.formData });
+    if (!outBytes || doc.structureVersion !== startStructure) {
+      scheduleDocAutosave(doc.id);
+      return false;
+    }
     const uploaded = await gdrive.uploadFile(doc.driveId, outBytes, { interactive });
     const nextModifiedTime = uploaded?.modifiedTime ?? remoteMeta?.modifiedTime ?? new Date().toISOString();
     doc.modifiedTime = nextModifiedTime;
@@ -1907,6 +1941,9 @@ async function saveActiveFile() {
 
       if (doc.pdfBytesDirty) {
         const outBytes = await doc.bakeBytes(snapshot);
+        if (!outBytes) {
+          return false;
+        }
         doc.dirty = false;
         doc.pdfBytesDirty = false;
         doc.unbaked = false;
@@ -2058,6 +2095,7 @@ async function exportActivePdf() {
   if (!doc) return false;
   const snapshot = await requestSnapshot(true);
   const outBytes = await doc.bakeBytes(snapshot);
+  if (!outBytes) return false;
   const file = new File([outBytes], doc.name, { type: "application/pdf" });
   if (navigator.canShare?.({ files: [file] })) {
     try {
@@ -2233,6 +2271,7 @@ async function runPageCommandInner(command, args) {
     const res = await doc.applyPageTransform(label, snap, transform);
     if (!res) return;
     await putCachedFile(buildCachedRecord(doc)).catch(() => undefined);
+    scheduleDocAutosave(targetFile);
     const ws = getWorkspace(state.activeWorkspace);
     const entry = ws?.openFiles.find((f) => f.path === targetFile);
     const viewState = {
