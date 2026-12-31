@@ -455,7 +455,7 @@ export const previewedThread = (id) => {
 export const currentPage = () => (pdfViewer()?.currentPageNumber ?? 1) - 1;
 
 /** Signature of a scale-1 viewport's geometry; changes when pdf.js replaces defaultViewport with a page's real pdfPage or rotates it. */
-function viewportKey(viewport) {
+export function viewportKey(viewport) {
   return viewport ? `${viewport.width},${viewport.height},${viewport.rotation},${viewport.transform.join(",")}` : null;
 }
 
@@ -595,6 +595,44 @@ export function redrawDrafts(index) {
     return;
   }
   renderDraftsInto(layers, viewport, index, () => {});
+}
+
+/** Render a page's committed annotations into non-interactive layers (e.g. sidebar thumbnails). */
+export function renderAnnotationsInto(layers, pageIndex, viewport, annotations = null) {
+  if (!layers) {
+    return;
+  }
+  if (!viewport) {
+    layers.image.replaceChildren();
+    layers.markup.replaceChildren();
+    layers.draw.replaceChildren();
+    layers.ui.replaceChildren();
+    return;
+  }
+  for (const layer of [layers.markup, layers.draw]) {
+    layer.setAttribute("viewBox", `0 0 ${viewport.width} ${viewport.height}`);
+    layer.setAttribute("width", String(viewport.width));
+    layer.setAttribute("height", String(viewport.height));
+    layer.replaceChildren();
+  }
+  layers.image.replaceChildren();
+  layers.ui.replaceChildren();
+  const items = annotations ?? model.threads().filter((item) => item.page === pageIndex);
+  const unit = 100 / viewport.width;
+  for (const a of items) {
+    const drawer = DRAWERS[a.kind];
+    if (!drawer) {
+      continue;
+    }
+    const [layerKey, paint] = drawer;
+    const node = paint(a, viewport);
+    if (a.kind === "note") {
+      const size = `${NOTE_SIZE * unit}cqw`;
+      node.style.width = size;
+      node.style.height = size;
+    }
+    layers[layerKey].append(node);
+  }
 }
 
 /** Rebuild a page's overlays from the threads, drafts, live previews, selection and hover. */

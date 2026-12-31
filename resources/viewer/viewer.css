@@ -2623,6 +2623,50 @@ body.pdf-studio-minimal .pdf-pencil-bar {
   pointer-events: none;
 }
 
+#thumbnailsView .thumbnailImageContainer > .pdf-thumb-annotations {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+#thumbnailsView .pdf-thumb-annotations > :is(.pdf-image-layer, .pdf-markup-layer, .pdf-draw-layer, .pdf-ui-layer) {
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+#thumbnailsView .pdf-thumb-annotations > :is(.pdf-image-layer, .pdf-ui-layer) {
+  container-type: size;
+}
+
+#thumbnailsView .pdf-thumb-annotations > :is(.pdf-markup-layer, .pdf-draw-layer) {
+  display: block;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+#thumbnailsView .pdf-thumb-annotations > .pdf-markup-layer {
+  mix-blend-mode: multiply;
+}
+
+#viewsManager #viewsManagerContent #thumbnailsView .thumbnailImageContainer .pdf-thumb-annotations .pdf-image {
+  border-radius: 0;
+}
+
+#thumbnailsView .pdf-thumb-annotations .pdf-note {
+  pointer-events: none;
+  filter: none;
+}
+
+#viewsManager #viewsManagerContent #thumbnailsView > .thumbnail:not(.isDragging) > .thumbnailImageContainer::after {
+  z-index: 3;
+}
+
 /* --- Magnifier (Loupe) --------------------------------------------------------------- */
 
 .pdf-magnifier {

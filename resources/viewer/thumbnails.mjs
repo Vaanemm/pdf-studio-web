@@ -5,6 +5,7 @@
  */
 import * as model from "./annotations.mjs";
 import { ICON, h, hostCommand, iconNode, pdfApp, pdfViewer } from "./core.mjs";
+import { renderAnnotationsInto, svg, viewportKey } from "./layers.mjs";
 import {
   LAYOUT_OPTIONS,
   PAPER_OPTIONS,
@@ -45,6 +46,208 @@ let actionBar = null;
 let countLabel = null;
 let deleteBtn = null;
 let observer = null;
+
+const thumbOverlays = new Map();
+const visibleThumbPages = new Set();
+let thumbIo = null;
+let thumbRenderRaf = 0;
+const pendingThumbPages = new Set();
+let pendingAllVisibleThumbs = false;
+const THUMB_ROOT_MARGIN_PX = 320;
+
+const isThumbsSidebarOpen = () =>
+  Boolean(thumbsContainer && !thumbsContainer.classList.contains("hidden") && pdfApp()?.viewsManager?.visibleView === 1);
+
+function thumbnailViewport(pageIndex) {
+  const thumbView = pdfApp()?.pdfThumbnailViewer?.getThumbnail(pageIndex);
+  if (thumbView?.pdfPage && thumbView.viewport) {
+    return thumbView.viewport;
+  }
+  const pageView = pdfViewer()?.getPageView(pageIndex);
+  if (pageView?.pdfPage && pageView.viewport) {
+    return pageView.viewport.clone({ scale: 1 });
+  }
+  return thumbView?.viewport ?? null;
+}
+
+function ensureThumbOverlay(thumb) {
+  const imageContainer = thumb.querySelector(":scope > .thumbnailImageContainer");
+  const pageNum = Number(thumb.getAttribute("page-number"));
+  if (!imageContainer || !Number.isInteger(pageNum) || pageNum < 1) {
+    return;
+  }
+  const pageIndex = pageNum - 1;
+  const existing = thumbOverlays.get(pageIndex);
+  if (existing && existing.imageContainer === imageContainer && existing.root.parentNode === imageContainer) {
+    return;
+  }
+  existing?.root.remove();
+  const image = h("div", { className: "pdf-image-layer" });
+  const markup = svg("svg", { className: "pdf-markup-layer", preserveAspectRatio: "none" });
+  const draw = svg("svg", { className: "pdf-draw-layer", preserveAspectRatio: "none" });
+  const ui = h("div", { className: "pdf-ui-layer" });
+  const root = h("div", { className: "pdf-thumb-annotations", "aria-hidden": "true" }, image, markup, draw, ui);
+  const check = imageContainer.querySelector(":scope > .pdf-thumb-check");
+  if (check) {
+    imageContainer.insertBefore(root, check);
+  } else {
+    imageContainer.append(root);
+  }
+  const entry = { thumb, imageContainer, root, image, markup, draw, ui, viewportKey: null, dirty: true };
+  thumbOverlays.set(pageIndex, entry);
+  thumbIo?.observe(thumb);
+}
+
+function collectVisiblePagesFallback() {
+  const result = new Set();
+  const scrollRoot = thumbsContainer?.parentElement;
+  if (!scrollRoot) {
+    return result;
+  }
+  const sr = scrollRoot.getBoundingClientRect();
+  if (sr.width <= 0 && sr.height <= 0) {
+    return result;
+  }
+  const top = sr.top - THUMB_ROOT_MARGIN_PX;
+  const bottom = sr.bottom + THUMB_ROOT_MARGIN_PX;
+  for (const [pageIndex, entry] of thumbOverlays) {
+    const rect = entry.thumb.getBoundingClientRect();
+    if (rect.bottom >= top && rect.top <= bottom) {
+      result.add(pageIndex);
+    }
+  }
+  return result;
+}
+
+function scheduleThumbAnnotationsRender(pages = null) {
+  if (!isThumbsSidebarOpen()) {
+    return;
+  }
+  if (pages === null) {
+    pendingAllVisibleThumbs = true;
+  } else {
+    for (const p of pages) {
+      pendingThumbPages.add(p);
+    }
+  }
+  if (thumbRenderRaf) {
+    return;
+  }
+  thumbRenderRaf = requestAnimationFrame(flushThumbAnnotations);
+}
+
+function flushThumbAnnotations() {
+  thumbRenderRaf = 0;
+  const allVisible = pendingAllVisibleThumbs;
+  const queuedPages = [...pendingThumbPages];
+  pendingAllVisibleThumbs = false;
+  pendingThumbPages.clear();
+  if (!isThumbsSidebarOpen()) {
+    return;
+  }
+  const visible = visibleThumbPages.size > 0 ? visibleThumbPages : collectVisiblePagesFallback();
+  const candidates = allVisible ? visible : queuedPages.filter((pageIndex) => visible.has(pageIndex));
+  const targets = [];
+  for (const pageIndex of candidates) {
+    const entry = thumbOverlays.get(pageIndex);
+    if (!entry) {
+      continue;
+    }
+    const vp = thumbnailViewport(pageIndex);
+    const key = viewportKey(vp);
+    if (entry.dirty || key !== entry.viewportKey) {
+      targets.push({ pageIndex, entry, vp, key });
+    }
+  }
+  if (!targets.length) {
+    return;
+  }
+  const byPage = new Map();
+  for (const a of model.threads()) {
+    let list = byPage.get(a.page);
+    if (!list) {
+      list = [];
+      byPage.set(a.page, list);
+    }
+    list.push(a);
+  }
+  for (const { pageIndex, entry, vp, key } of targets) {
+    renderAnnotationsInto(entry, pageIndex, vp, byPage.get(pageIndex) ?? []);
+    entry.viewportKey = key;
+    entry.dirty = false;
+  }
+}
+
+function invalidateThumbOverlays(pages = null, { resetViewport = false } = {}) {
+  if (pages === null) {
+    for (const entry of thumbOverlays.values()) {
+      entry.dirty = true;
+      if (resetViewport) {
+        entry.viewportKey = null;
+      }
+    }
+    if (isThumbsSidebarOpen()) {
+      scheduleThumbAnnotationsRender(null);
+    }
+    return;
+  }
+  for (const pageIndex of pages) {
+    const entry = thumbOverlays.get(pageIndex);
+    if (entry) {
+      entry.dirty = true;
+      if (resetViewport) {
+        entry.viewportKey = null;
+      }
+    }
+  }
+  if (isThumbsSidebarOpen()) {
+    scheduleThumbAnnotationsRender(pages);
+  }
+}
+
+function resetThumbOverlays() {
+  if (thumbRenderRaf) {
+    cancelAnimationFrame(thumbRenderRaf);
+    thumbRenderRaf = 0;
+  }
+  pendingThumbPages.clear();
+  pendingAllVisibleThumbs = false;
+  visibleThumbPages.clear();
+  thumbIo?.disconnect();
+  for (const entry of thumbOverlays.values()) {
+    entry.root.remove();
+  }
+  thumbOverlays.clear();
+  if (!thumbsContainer || typeof IntersectionObserver !== "function") {
+    thumbIo = null;
+    return;
+  }
+  thumbIo = new IntersectionObserver(
+    (entries) => {
+      const toRender = [];
+      for (const ioEntry of entries) {
+        const pageNum = Number(ioEntry.target.getAttribute("page-number"));
+        if (!Number.isInteger(pageNum) || pageNum < 1) {
+          continue;
+        }
+        const pageIndex = pageNum - 1;
+        if (ioEntry.isIntersecting) {
+          visibleThumbPages.add(pageIndex);
+          const entry = thumbOverlays.get(pageIndex);
+          if (entry && (entry.dirty || viewportKey(thumbnailViewport(pageIndex)) !== entry.viewportKey)) {
+            toRender.push(pageIndex);
+          }
+        } else {
+          visibleThumbPages.delete(pageIndex);
+        }
+      }
+      if (toRender.length) {
+        scheduleThumbAnnotationsRender(toRender);
+      }
+    },
+    { root: thumbsContainer.parentElement, rootMargin: `${THUMB_ROOT_MARGIN_PX}px 0px` },
+  );
+}
 
 const totalPages = () => pdfViewer()?.pagesCount ?? 0;
 const sortedSelected = () => [...selectedPages].sort((a, b) => a - b);
@@ -345,8 +548,12 @@ function decorateThumbnails() {
   }
   for (const thumb of thumbsContainer.querySelectorAll(":scope > .thumbnail")) {
     ensureThumbCheck(thumb);
+    ensureThumbOverlay(thumb);
   }
   syncVisuals();
+  if (isThumbsSidebarOpen()) {
+    scheduleThumbAnnotationsRender(null);
+  }
 }
 
 function syncVisuals() {
@@ -527,15 +734,31 @@ export function setupThumbnails() {
     }
   });
   observer.observe(thumbsContainer, { childList: true });
+  resetThumbOverlays();
   pdfApp()?.eventBus?.on("thumbnailsloaded", () => {
+    resetThumbOverlays();
     clearThumbnailSelection();
     decorateThumbnails();
     syncAddBar();
   });
   pdfApp()?.eventBus?.on("pagesinit", () => syncAddBar());
   pdfApp()?.eventBus?.on("pagesloaded", () => syncAddBar());
-  pdfApp()?.eventBus?.on("sidebarviewchanged", () => syncAddBar());
-  model.onChange((reason) => {
+  pdfApp()?.eventBus?.on("sidebarviewchanged", ({ view }) => {
+    syncAddBar();
+    if (view === 1) {
+      scheduleThumbAnnotationsRender(null);
+    }
+  });
+  const onPageOrThumbRendered = ({ pageNumber }) => {
+    const pageIndex = pageNumber - 1;
+    if (thumbOverlays.has(pageIndex) && isThumbsSidebarOpen()) {
+      scheduleThumbAnnotationsRender([pageIndex]);
+    }
+  };
+  pdfApp()?.eventBus?.on("thumbnailrendered", onPageOrThumbRendered);
+  pdfApp()?.eventBus?.on("pagerendered", onPageOrThumbRendered);
+  pdfApp()?.eventBus?.on("rotationchanging", () => invalidateThumbOverlays(null, { resetViewport: true }));
+  model.onChange((reason, detail) => {
     if (reason === "draft") {
       return;
     }
@@ -543,6 +766,14 @@ export function setupThumbnails() {
       syncVisuals();
     }
     syncAddBar();
+    if (reason === "select") {
+      return;
+    }
+    if (reason === "edit" && detail?.pages?.size) {
+      invalidateThumbOverlays(detail.pages);
+    } else {
+      invalidateThumbOverlays(null);
+    }
   });
   decorateThumbnails();
   syncAddBar();
