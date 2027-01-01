@@ -11,6 +11,7 @@ const LENS_W = 480;
 const LENS_H = 260;
 const HALF_W = 240;
 const HALF_H = 130;
+const LENS_MARGIN = 8;
 const DEFAULT_MAG = 2.5;
 const MIN_MAG = 1.5;
 const MAX_MAG = 6.0;
@@ -354,7 +355,13 @@ function paint() {
 
   root.hidden = false;
   container.classList.add("pdf-magnifier-active");
-  root.style.transform = `translate3d(${Math.round(lastX - HALF_W)}px, ${Math.round(lastY - HALF_H)}px, 0)`;
+  const minX = containerRect.left + LENS_MARGIN;
+  const maxX = Math.max(minX, containerRect.right - LENS_W - LENS_MARGIN);
+  const minY = containerRect.top + LENS_MARGIN;
+  const maxY = Math.max(minY, containerRect.bottom - LENS_H - LENS_MARGIN);
+  const lensX = Math.min(Math.max(lastX - HALF_W, minX), maxX);
+  const lensY = Math.min(Math.max(lastY - HALF_H, minY), maxY);
+  root.style.transform = `translate3d(${Math.round(lensX)}px, ${Math.round(lensY)}px, 0)`;
 
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
   const canvasW = Math.round(LENS_W * dpr);
